@@ -44,6 +44,8 @@ src/findex/
   ranking.py     Scorer: TfIdf / BM25, search(top-k), снипети    (лаба 3)
   utils.py       @timed, пік RSS                                 (лаба 3)
   cli.py         typer-застосунок `findex index|search|stats`    (лаба 4)
+  parallel.py    build_partial / merge, serial|threads|processes (лаба 5)
+docs/GIL.md               сторінка про GIL, Амдала і free-threading (лаба 5)
 .github/workflows/ci.yml  ruff + pyright strict + pytest на push/PR
 eval/                     розмічені запити + P@5
 scripts/build_corpus.py   генерація корпусу
@@ -428,3 +430,79 @@ uv run pytest --cov           # з покриттям
 * CI (`.github/workflows/ci.yml`): `uv sync --locked`, `ruff check`, `ruff format --check`,
   `pyright`, `pytest`. `release.yml`: на тег `v*` збирає wheel, ставить його через
   `uv tool install`, запускає `findex --help` і прикріплює wheel до GitHub Release.
+
+---
+
+## Лаба 5 — конкурентність і GIL: потоки, процеси, паралельна індексація
+
+```bash
+findex index data/pydocs --out index.bin                                  # processes x cpu_count
+findex index data/pydocs --out index.bin --executor threads --workers 4
+findex index data/pydocs --out index.bin --executor serial
+```
+
+* `build_index` розділено на `build_partial(Chunk) -> PartialIndex` (функція рівня модуля,
+  приймає **шляхи** й діапазон doc_id, повертає компактні `array('I')`) і
+  `merge(partials) -> Index` (шматки впорядковані за `start`, тож злиття = конкатенація).
+  doc_id роздаються наперед: шматок *i* володіє `[start_i, start_i + len_i)`.
+* `merge([build_partial(усі шляхи)])` дає **байт-ідентичний** `.bin`, що й `build_index`
+  лаби 4, і так само для `threads`/`processes` — тести `tests/test_parallel.py`
+  (порівнюються байти збережених файлів).
+* Процеси запускаються через `multiprocessing.get_context("spawn")` (єдиний метод на
+  Windows/macOS). Виняток у воркері → `future.result()` піднімає його в батька з віддаленим
+  стеком у `__cause__`, решта шматків скасовується (`cancel_futures=True`), без зависання.
+* Під час `merge` (і `load`) вимкнено циклічний GC (`utils.no_gc`): 641 тис. нових об'єктів
+  без нього запускали збирача сотні разів; merge 0.43 → 0.27 с.
+
+### Бенчмарк (`bench/lab05_parallel.py`, графік — `bench/lab05_plot.py`)
+
+**Методика.** Повний корпус (3 064 документи, 20.6 МБ), кожна клітинка — **медіана з 3
+запусків**, кожен запуск в окремому свіжому процесі (`bench/lab05_run.py`), щоб пік RSS не
+накопичувався між запусками. Wall — `perf_counter`; CPU — `os.times()` (user + sys свого
+процесу + завершених дочірніх); Peak RSS — `getrusage(RUSAGE_SELF).ru_maxrss` батька;
+Merge — окремо виміряний час `merge`. Прискорення — відносно `serial` тієї самої збірки
+Python. **Машина:** Intel Xeon @ 2.10 GHz, **2 ядра** (`os.cpu_count() = 2`, тому рядок
+«workers = cpu_count» збігається з 2), 7 GB RAM, Linux; CPython 3.13.18 і 3.13.14t
+(`sys._is_gil_enabled() == False`; архів python-build-standalone — той самий, який ставить `uv python install 3.13t`).
+
+| Executor | Python | Workers | Wall (s, median) | CPU (s) | Peak RSS (parent) | Merge (s) | Speedup |
+|---|---|---|---|---|---|---|---|
+| serial | 3.13 | 1 | 2.06 | 2.05 | 119 MiB | 0.27 | 1.00× |
+| threads | 3.13 | 1 | 2.29 | 2.26 | 124 MiB | 0.31 | 0.90× |
+| threads | 3.13 | 2 | 2.39 | 2.41 | 132 MiB | 0.33 | 0.86× |
+| threads | 3.13 | 4 | 2.44 | 2.43 | 142 MiB | 0.35 | 0.84× |
+| threads | 3.13 | 8 | 2.73 | 2.78 | 155 MiB | 0.41 | 0.76× |
+| processes | 3.13 | 1 | 2.50 | 2.53 | 149 MiB | 0.30 | 0.83× |
+| processes | 3.13 | 2 | **1.66** | 2.81 | 143 MiB | 0.33 | **1.24×** |
+| processes | 3.13 | 4 | 1.79 | 3.07 | 149 MiB | 0.35 | 1.15× |
+| processes | 3.13 | 8 | 2.20 | 3.71 | 152 MiB | 0.53 | 0.94× |
+| serial | 3.13t | 1 | 2.12 | 2.11 | 132 MiB | 0.27 | 1.00× |
+| threads | 3.13t | 1 | 2.39 | 2.34 | 136 MiB | 0.30 | 0.89× |
+| threads | 3.13t | 2 | **1.75** | 2.94 | 143 MiB | 0.33 | **1.21×** |
+| threads | 3.13t | 4 | 1.94 | 3.25 | 153 MiB | 0.33 | 1.09× |
+| threads | 3.13t | 8 | 1.90 | 3.19 | 177 MiB | 0.35 | 1.12× |
+
+![Speedup vs workers](docs/lab05_speedup.png)
+
+Повне пояснення — **[docs/GIL.md](docs/GIL.md)**: чому потоки під GIL лише сповільнили
+(0.76–0.90×, CPU ≈ wall), чому процеси дали 1.24× і що коштували (CPU 2.81 с замість 2.05:
+`spawn` + pickle; RSS), закон Амдала на часі merge (f ≈ 0.13 → стеля 1.77× на 2 ядрах),
+що змінилося на 3.13t (потоки — 1.21×) і **гонка зі спільним `Counter`**, яку 3.13t
+відкрив (9–12 тис. втрачених оновлень; виправлення — `Lock` або без спільного стану).
+`--executor processes` — новий типовий режим.
+
+### Контрольний дослід: I/O-bound (`bench/lab05_io.py`)
+
+100 HTTP-запитів до локального сервера з затримкою 50 мс на відповідь, звичайна збірка з GIL:
+
+| Threads | Wall (s, median of 3) | URLs/s | Speedup |
+|---|---|---|---|
+| 1 | 5.18 | 19 | 1.0× |
+| 2 | 2.60 | 39 | 2.0× |
+| 4 | 1.30 | 77 | 4.0× |
+| 8 | 0.68 | 148 | 7.6× |
+| 16 | 0.37 | 273 | 14.1× |
+| 32 | 0.21 | 475 | 24.6× |
+
+Поки потік чекає на сокеті, GIL відпущено — тут потоки масштабуються (а 32 потоки на 2
+ядрах — 24.6×, бо ядра майже не зайняті).

@@ -29,7 +29,7 @@ class Document(NamedTuple):
         return Path(self.path).stem
 
 
-def _read_text(path: Path) -> str:
+def read_text(path: Path) -> str:
     """Read one file as UTF-8. Undecodable bytes are replaced and logged — one bad file
     must not crash a long index build."""
     data = path.read_bytes()
@@ -80,4 +80,4 @@ def iter_documents(root: Path) -> Iterator[Document]:
         yield from _iter_jsonl(root, 0)
         return
     for doc_id, path in enumerate(list_paths(root)):
-        yield Document(doc_id, str(path), _read_text(path))
+        yield Document(doc_id, str(path), read_text(path))

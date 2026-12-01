@@ -21,7 +21,6 @@ Binary layout (all integers little-endian)::
 
 from __future__ import annotations
 
-import gc
 import json
 import logging
 import pickle
@@ -35,7 +34,7 @@ from typing import BinaryIO, TypedDict, cast
 
 from findex.index import ArrayIndex, InvertedIndex
 from findex.models import DocMeta, Posting
-from findex.utils import timed
+from findex.utils import no_gc, timed
 
 log = logging.getLogger(__name__)
 
@@ -49,22 +48,6 @@ class BinHeader(TypedDict):
     terms: list[str]
     doc_meta: list[tuple[int, str, str]]
     doc_lengths: list[tuple[int, int]]
-
-
-@contextmanager
-def no_gc() -> Generator[None]:
-    """Pause the cyclic GC while we allocate ~650k objects that we know are not garbage.
-
-    Without it every 2000 allocations trigger a young-generation collection that re-scans
-    the growing heap: loading the pickle took 1.6 s with GC and 0.8 s without (measured).
-    """
-    enabled = gc.isenabled()
-    gc.disable()
-    try:
-        yield
-    finally:
-        if enabled:
-            gc.enable()
 
 
 # ---------------------------------------------------------------- pickle

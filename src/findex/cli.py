@@ -30,6 +30,7 @@ from rich.table import Table
 from findex import __version__
 from findex.corpus import Document, iter_documents, list_paths
 from findex.index import Index, build_index
+from findex.parallel import ExecutorName, build_parallel, default_workers
 from findex.query import QuerySyntaxError, parse
 from findex.ranking import SCORERS, count_matches, make_snippet, read_document_text, search
 from findex.store import load, open_index, save
@@ -107,15 +108,20 @@ def index_cmd(
     out_path: Annotated[Path, typer.Option("--out", "-o", help="index file: .bin, .pkl, .json")],
     positions: Annotated[bool, typer.Option(help="store token positions (phrases)")] = False,
     limit: Annotated[int | None, typer.Option(min=1, help="only the first N documents")] = None,
+    workers: Annotated[
+        int | None,
+        typer.Option("--workers", "-w", min=1, help="parallel workers [default: all CPUs]"),
+    ] = None,
+    executor: Annotated[
+        ExecutorName, typer.Option(help="how to run build_partial (see README, Lab 5)")
+    ] = "processes",
 ) -> None:
     """Build an index from a corpus and save it."""
     if not corpus.exists():
         fail(f"corpus not found: {corpus}", 2)
     if out_path.suffix not in (".bin", ".pkl", ".pickle", ".json"):
         fail(f"unknown index format {out_path.suffix!r}: use .bin, .pkl or .json", 2)
-    total = len(list_paths(corpus)) if corpus.is_dir() else 0
-    if limit is not None and total:
-        total = min(total, limit)
+    n_workers = workers or default_workers()
     t0 = time.perf_counter()
     with Progress(
         TextColumn("[bold]{task.description}"),
@@ -123,10 +129,20 @@ def index_cmd(
         MofNCompleteColumn(),
         TimeElapsedColumn(),
         console=err,
-        transient=False,
     ) as progress:
-        docs = _with_progress(islice(iter_documents(corpus), limit), progress, total or 0)
-        index = build_index(docs, positions=positions)
+        if corpus.is_dir():
+            paths = list_paths(corpus)[:limit]
+            task = progress.add_task(f"indexing ({executor} x{n_workers})", total=len(paths))
+            index, _ = build_parallel(
+                paths,
+                workers=n_workers,
+                executor=executor,
+                positions=positions,
+                on_chunk_done=lambda n: progress.advance(task, n),
+            )
+        else:  # a single JSON-lines file cannot be split by paths: stream it serially
+            docs = _with_progress(islice(iter_documents(corpus), limit), progress, 0)
+            index = build_index(docs, positions=positions)
     t_build = time.perf_counter() - t0
     save(index, out_path)
     n_post = sum(len(p) for p in index.postings.values())
