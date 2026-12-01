@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import gc
 import json
+import logging
 import pickle
 import struct
 import sys
@@ -34,6 +35,9 @@ from typing import BinaryIO
 
 from findex.index import ArrayIndex, InvertedIndex
 from findex.models import DocMeta, Posting
+from findex.utils import timed
+
+log = logging.getLogger(__name__)
 
 MAGIC = b"FIDX1\n"
 
@@ -211,6 +215,7 @@ def load_bin_arrays(path: Path) -> ArrayIndex:
 
 
 # ---------------------------------------------------------------- dispatch by extension
+@timed
 def save(index: InvertedIndex, path: Path) -> None:
     match path.suffix:
         case ".pkl" | ".pickle":
@@ -223,9 +228,30 @@ def save(index: InvertedIndex, path: Path) -> None:
             raise ValueError(f"unknown index format {other!r}: use .bin, .pkl or .json")
 
 
+@timed
 def load(path: Path) -> InvertedIndex:
     with no_gc():
         return _load(path)
+
+
+@contextmanager
+def open_index(path: Path) -> Iterator[InvertedIndex]:
+    """``with open_index("index.bin") as ix: ...``
+
+    Code before ``yield`` = ``__enter__`` (load), code in ``finally`` = ``__exit__``: it runs
+    whether the ``with`` body finishes normally or raises, so the index is always closed and
+    its cached query results dropped. The exception itself is re-raised (we do not swallow it).
+    """
+    index = load(path)
+    log.info("opened %s: %r", path, index)
+    try:
+        yield index
+    finally:
+        from findex.ranking import ranked_ids
+
+        ranked_ids.cache_clear()  # the cache holds references to the index
+        index.close()
+        log.info("closed %s", path)
 
 
 def _load(path: Path) -> InvertedIndex:

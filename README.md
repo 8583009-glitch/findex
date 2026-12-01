@@ -37,7 +37,11 @@ src/findex/
   models.py      Posting, DocMeta — frozen, slotted dataclasses (лаба 2)
   index.py       build_index: один прохід -> InvertedIndex       (лаба 2)
   search.py      Boolean-пошук: merge / set                      (лаба 2)
-  store.py       save/load: .pkl, .json, .bin (array)            (лаба 2)
+  store.py       save/load: .pkl, .json, .bin (array); open_index (лаби 2–3)
+  query.py       рекурсивний парсер запитів -> дерево вузлів     (лаба 3)
+  ranking.py     Scorer: TfIdf / BM25, search(top-k), снипети    (лаба 3)
+  utils.py       @timed, пік RSS                                 (лаба 3)
+eval/                     розмічені запити + P@5
 scripts/build_corpus.py   генерація корпусу
 bench/                    скрипти вимірювань
 tests/
@@ -212,3 +216,120 @@ set виграє в 2.5–10 разів, а merge — лише на крихіт
 усе одно доходить до кінця довгого списку. Для такого випадку правильна відповідь —
 не set, а «galloping»/бінарний пошук (`bisect`) рідкісних doc_id у довгому списку:
 O(m log n). У лабі 8 це питання зникає — постінги стануть масивами NumPy.
+
+---
+
+## Лаба 3 — рейтинг і модель об'єктів: dunder-методи, протоколи, декоратори
+
+```bash
+python -m findex.index data/pydocs --out index.bin --positions
+python -m findex.search index.bin 'python AND (async OR await) NOT java "event loop"'
+python -m findex.search index.bin '"event loop" (asyncio OR trio) NOT deprecated' --scorer tfidf -v
+```
+
+```txt
+16 documents match '"event loop" (asyncio OR trio) NOT deprecated'; top 3 by bm25:
+ 1.  33.00  anyio._core._eventloop
+      …name of the asynchronous **event loop** implementation – currently either **asyncio** or **trio** …
+ 2.  26.16  asyncio.runners
+      asyncio.runners class Runner A context manager that controls **event loop** life cycle.…
+ 3.  22.95  asyncio.events
+      **asyncio**.events **Event loop** and **event loop** policy. class Handle Object returned by…
+```
+
+* **`Index`** (`index.py`) успадковує `collections.abc.Mapping[str, list[Posting]]`:
+  `len(ix)`, `"term" in ix`, `ix["term"]` (KeyError, якщо нема), `for t in ix`, `repr(ix)` →
+  `Index(docs=3,064, terms=46,560, positions=True)`; `num_docs`, `avg_doc_length`
+  (`@cached_property`), `doc_length()`, `df()`. `__hash__`/`__eq__` — за ідентичністю
+  (індекс — ресурс, а не значення), тож його можна передавати в `lru_cache`.
+* **`open_index(path)`** (`store.py`) — `@contextmanager`: до `yield` — завантаження, у
+  `finally` — `close()` і очищення кешу запитів, тому ресурси звільняються й при винятку
+  (є тест, що кидає `RuntimeError` всередині `with`).
+* **`Scorer`** — `typing.Protocol` з методом `score(term, posting, index) -> float`;
+  `TfIdf` і `BM25(k1=1.5, b=0.75)` — frozen dataclass-и без спільного предка.
+  `search(index, query, scorer=BM25(), k=10)` рахує бали лише для документів, що пройшли
+  булевий фільтр, і бере top-k через `heapq.nlargest`. Результат — `SearchResult` з
+  `order=True`: перше поле — прихований `sort_key = (-score, doc_id)`, тож `sorted(results)`
+  дає найкращі першими.
+* **Парсер** (`query.py`) — рекурсивний спуск, одне правило граматики = один метод:
+  `or_expr → and_expr ("OR" and_expr)*`, `and_expr → not_expr (["AND"] not_expr)*`,
+  `not_expr → "NOT" not_expr | atom`, `atom → ( … ) | "фраза" | слово`. Вузли `Term`,
+  `Phrase`, `And`, `Or`, `Not` — frozen dataclass-и з `evaluate(index)`, перевантажують
+  `&`, `|`, `~`. `a NOT b` рахується як різниця множин, без побудови «усіх документів».
+  Ідентифікатор `read_csv` стає фразою `"read csv"`. Фрази перевіряються за позиціями
+  (індекс з `--positions`); без позицій — попередження в лог і AND. Тести порівнюють
+  **дерева**: `parse("a OR b c") == Or(Term("a"), And(Term("b"), Term("c")))`.
+* **`@timed`** (`utils.py`, з `functools.wraps`) стоїть на `build_index`, `search`, `load`, `save`.
+  **`@lru_cache(maxsize=256)`** — на `ranked_ids(index, query, scorer, k)`, тобто шляху
+  «запит → (doc_id, бал)». Повторний запит у лозі (`--repeat 2 -v`):
+
+```txt
+14:21:10,071 findex.timing: load took 728.36 ms
+14:21:10,074 findex.timing: search took 2.71 ms
+14:21:10,075 findex.ranking: cache hit for 'parse OR command OR line OR arguments' (CacheInfo(hits=1, misses=1, maxsize=256, currsize=1))
+14:21:10,075 findex.timing: search took 0.05 ms
+```
+
+  Перший виклик 2.71 мс, повторний — 0.05 мс (кеш-хіт, лише створення `SearchResult`).
+* **Снипети**: вікно ±80 символів навколо входження з найбільшою кількістю *різних*
+  термів запиту; регулярка корпусу проганяється по оригінальному тексту, а порівнюються
+  нормалізовані токени, тож регістр і наголоси в снипеті зберігаються. Підсвітка — ANSI у
+  терміналі (у лабі 4 — `rich`, у лабі 7 — `<mark>`).
+* Зміна з лаби 2: CLI тепер показує **пік RSS** (`getrusage`), а не `tracemalloc` —
+  трасування алокацій сповільнювало завантаження індексу в 10 разів (7.3 с → 0.73 с).
+
+### Три sanity-check-и ранжування на корпусі (`bench/lab03_sanity.py`)
+
+**1. Рідкісний терм вище частого.** Запит `the OR dijkstra`: df(the) = 2 944,
+df(dijkstra) = 7. Усі top-5 містять `dijkstra` (networkx.algorithms.shortest_paths.generic —
+13.61, …weighted — 13.14, …); найкращий бал документа лише з `the` — 0.10. IDF «the» майже
+нуль: він є в 96 % документів.
+
+**2. BM25 насичується.** Терм `coroutine` (df = 30) у документі середньої довжини
+(dl = 1022 ≈ avgdl):
+
+| tf | BM25 | приріст від цього повторення | TF-IDF (1+ln tf) | сирий tf × idf |
+|---|---|---|---|---|
+| 1 | 4.612 | +4.612 | 4.626 | 4.61 |
+| 2 | 6.588 | +1.976 | 7.833 | 9.22 |
+| 3 | 7.685 | +1.097 | 9.709 | 13.83 |
+| 5 | 8.867 | +0.483 | 12.072 | 23.05 |
+| 10 | 10.023 | +0.143 | 15.279 | 46.10 |
+| 19 | 10.682 | +0.043 | 18.248 | 87.59 |
+| 20 | 10.722 | **+0.039** | 18.485 | 92.20 |
+
+20-те повторення додає 0.039 (0.37 % балу); стеля — `idf × (k1+1)` = 11.53. TF-IDF з
+логарифмом теж сповільнюється, але без стелі.
+
+**3. Короткий документ з одним входженням вище довгого.** Терм `deprecated`, tf = 1 в обох:
+`starlette.exceptions` (dl = 53) — BM25 **4.855**; `pandas.core.groupby.generic`
+(dl = 10 855) — BM25 **0.523**. У TF-IDF без нормалізації довжини обидва мають 2.786 —
+саме цю ваду BM25 виправляє параметром `b`.
+
+### precision@5: TF-IDF vs BM25 (`eval/evaluate.py`, `eval/queries.json`)
+
+10 запитів, для кожного я заздалегідь (до запуску) виписала, які модулі мають бути в
+топ-5. Слова запиту з'єднуються через `OR` (ранжований bag-of-words; AND занадто строгий
+для оцінки).
+
+| # | Query | P@5 bm25 | P@5 tfidf |
+|---|---|---|---|
+| 1 | parse command line arguments | 0.6 | 0.6 |
+| 2 | read csv file | 0.4 | 0.2 |
+| 3 | event loop coroutine | 1.0 | 1.0 |
+| 4 | http request headers | 1.0 | 0.8 |
+| 5 | json encode decode | 0.2 | 0.4 |
+| 6 | regular expression pattern match | 0.4 | 0.4 |
+| 7 | sparse matrix | 0.8 | 0.2 |
+| 8 | shortest path graph | 0.6 | 0.8 |
+| 9 | fast fourier transform | 1.0 | 0.8 |
+| 10 | compress file archive | 0.6 | 0.6 |
+| | **mean** | **0.66** | **0.58** |
+
+BM25 у середньому кращий (0.66 vs 0.58), найпомітніше на `sparse matrix` (0.8 vs 0.2):
+TF-IDF без нормалізації довжини витягує величезні модулі sklearn, де «sparse» і «matrix»
+згадуються сотні разів між іншим, а BM25 віддає перевагу коротким модулям `scipy.sparse.*`.
+TF-IDF виграв на `json encode decode` і `shortest path graph`. Частина «промахів» спірна —
+`setuptools._distutils.archive_util` для «compress file archive» насправді релевантний, але
+мітки я не змінювала після перегляду результатів. Вибірка маленька й шумна — важлива сама
+звичка вимірювати ранжування.

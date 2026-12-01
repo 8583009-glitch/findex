@@ -10,14 +10,15 @@ except a. Every word goes through the same tokenizer as the corpus.
 from __future__ import annotations
 
 import argparse
+import logging
 import time
-import tracemalloc
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
 from findex.index import InvertedIndex
 from findex.tokenize import tokenize
+from findex.utils import fmt_mib, peak_rss_bytes
 
 Engine = Literal["merge", "set"]
 
@@ -122,29 +123,54 @@ def boolean_search(index: InvertedIndex, query: str, engine: Engine = "merge") -
 
 
 def main(argv: list[str] | None = None) -> None:
-    from findex.store import load
+    from findex.query import QuerySyntaxError
+    from findex.ranking import SCORERS, count_matches, make_snippet, read_document_text, search
+    from findex.store import open_index
 
-    ap = argparse.ArgumentParser(prog="python -m findex.search", description="Boolean search")
+    ap = argparse.ArgumentParser(prog="python -m findex.search", description="Search an index")
     ap.add_argument("index", type=Path)
     ap.add_argument("query")
-    ap.add_argument("--engine", choices=["merge", "set"], default="merge")
-    ap.add_argument("--limit", type=int, default=10)
+    ap.add_argument("--k", type=int, default=10, help="number of ranked results")
+    ap.add_argument("--scorer", choices=sorted(SCORERS), default="bm25")
+    ap.add_argument("--boolean", action="store_true", help="Lab 2 mode: unranked doc_ids")
+    ap.add_argument("--engine", choices=["merge", "set"], default="merge", help="--boolean only")
+    ap.add_argument("--repeat", type=int, default=1, help="run the query N times (cache demo)")
+    ap.add_argument("-v", "--verbose", action="store_true", help="log timings and cache hits")
     args = ap.parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO if args.verbose else logging.WARNING,
+        format="%(asctime)s %(name)s: %(message)s",
+    )
 
-    tracemalloc.start()
     t0 = time.perf_counter()
-    index = load(args.index)
-    t_load = time.perf_counter() - t0
-    t0 = time.perf_counter()
-    hits = boolean_search(index, args.query, args.engine)
-    t_search = time.perf_counter() - t0
-    _, peak = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
+    with open_index(args.index) as index:
+        t_load = time.perf_counter() - t0
+        t0 = time.perf_counter()
+        if args.boolean:
+            hits = boolean_search(index, args.query, args.engine)
+            t_search = time.perf_counter() - t0
+            print(f"{len(hits):,} documents match {args.query!r} (engine={args.engine})")
+            for doc_id in hits[: args.k]:
+                print(f"  [{doc_id:>5}] {index.doc_meta[doc_id].title}")
+        else:
+            try:
+                for _ in range(args.repeat):
+                    results = search(index, args.query, SCORERS[args.scorer], args.k)
+                total = count_matches(index, args.query)
+            except QuerySyntaxError as exc:
+                raise SystemExit(f"error: bad query: {exc}") from None
+            t_search = time.perf_counter() - t0
+            from findex.query import parse
 
-    print(f"{len(hits):,} documents match {args.query!r} (engine={args.engine})")
-    for doc_id in hits[: args.limit]:
-        print(f"  [{doc_id:>5}] {index.doc_meta[doc_id].title}")
-    print(f"load {t_load:.2f} s | search {t_search * 1000:.2f} ms | peak {peak / 2**20:.1f} MiB")
+            terms = set(parse(args.query).terms())
+            print(f"{total:,} documents match {args.query!r}; top {len(results)} by {args.scorer}:")
+            for rank, r in enumerate(results, 1):
+                text = read_document_text(index.doc_meta[r.doc_id].path)
+                snip = make_snippet(text, terms).highlight("\033[1;33m", "\033[0m")
+                print(f"{rank:>2}. {r.score:6.2f}  {r.title}")
+                print(f"      {snip}")
+    peak = peak_rss_bytes()
+    print(f"load {t_load:.2f} s | search {t_search * 1000:.2f} ms | peak RSS {fmt_mib(peak)}")
 
 
 if __name__ == "__main__":
