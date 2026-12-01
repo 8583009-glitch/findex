@@ -1,0 +1,22 @@
+# corpus and generated artifacts — never committed
+data/
+*.bin
+*.pkl
+*.npy
+index*.json
+crawl.log
+.findex/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.benchmarks/
+.hypothesis/

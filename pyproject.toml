@@ -1,0 +1,31 @@
+[project]
+name = "findex"
+version = "0.1.0"
+description = "A small full-text search engine over Python API documentation"
+readme = "README.md"
+authors = [{ name = "Nika Voronova" }]
+requires-python = ">=3.13"
+dependencies = []
+
+[dependency-groups]
+dev = ["ruff>=0.6", "pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+# typographic apostrophes and Cyrillic are intentional in tokenizer code/tests
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
