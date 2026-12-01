@@ -4,8 +4,8 @@
 {% if error %}
   <p class="error">{{ error }}</p>
 {% elif resp %}
-  <p class="meta">{{ "{:,}".format(resp.total) }} matching documents · page {{ resp.page }} of {{ resp.pages }}
-     · {{ resp.took_ms }} ms · {{ resp.scorer | upper }}</p>
+  <p class="meta">{% if resp.mode == 'keyword' %}{{ "{:,}".format(resp.total) }} matching documents{% else %}top {{ resp.total }} by meaning{% endif %} · page {{ resp.page }} of {{ resp.pages }}
+     · {{ resp.took_ms }} ms · {% if resp.mode == 'keyword' %}{{ resp.scorer | upper }}{% else %}{{ resp.mode }}{% endif %}</p>
   {% if not rows %}<p class="empty">Nothing found. Try fewer words or <code>OR</code>.</p>{% endif %}
   <ol class="results" start="{{ (resp.page - 1) * resp.k + 1 }}">
   {% for hit, snippet in rows %}
@@ -17,11 +17,11 @@
   {% endfor %}
   </ol>
   <nav class="pages" aria-label="Pages">
-    {% if resp.page > 1 %}<a href="/?q={{ q | urlencode }}&scorer={{ scorer }}&page={{ resp.page - 1 }}">← previous</a>{% endif %}
+    {% if resp.page > 1 %}<a href="/?q={{ q | urlencode }}&scorer={{ scorer }}&mode={{ mode }}&page={{ resp.page - 1 }}">← previous</a>{% endif %}
     {% for p in range([1, resp.page - 3] | max, ([resp.pages, resp.page + 3] | min) + 1) %}
-      {% if p == resp.page %}<strong>{{ p }}</strong>{% else %}<a href="/?q={{ q | urlencode }}&scorer={{ scorer }}&page={{ p }}">{{ p }}</a>{% endif %}
+      {% if p == resp.page %}<strong>{{ p }}</strong>{% else %}<a href="/?q={{ q | urlencode }}&scorer={{ scorer }}&mode={{ mode }}&page={{ p }}">{{ p }}</a>{% endif %}
     {% endfor %}
-    {% if resp.page < resp.pages %}<a href="/?q={{ q | urlencode }}&scorer={{ scorer }}&page={{ resp.page + 1 }}">next →</a>{% endif %}
+    {% if resp.page < resp.pages %}<a href="/?q={{ q | urlencode }}&scorer={{ scorer }}&mode={{ mode }}&page={{ resp.page + 1 }}">next →</a>{% endif %}
   </nav>
 {% else %}
   <section class="hello">

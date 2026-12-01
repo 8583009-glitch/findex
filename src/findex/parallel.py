@@ -42,7 +42,7 @@ from typing import Literal
 from findex.corpus import read_text
 from findex.index import Index
 from findex.models import DocMeta, Posting
-from findex.tokenize import tokenize
+from findex.tokenize import tokenize, tokens
 from findex.utils import no_gc
 
 log = logging.getLogger(__name__)
@@ -95,7 +95,7 @@ def build_partial(chunk: Chunk) -> PartialIndex:
                 flat.extend(pos)
             length = sum(len(p) for p in where.values())
         else:
-            counts = Counter(tokenize(text))
+            counts = Counter(tokens(text))
             for term, tf in counts.items():
                 ids, tfs, _ = postings[term]
                 ids.append(doc_id)

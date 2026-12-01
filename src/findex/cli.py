@@ -32,11 +32,20 @@ from rich.table import Table
 from findex import __version__
 from findex.corpus import Document, iter_documents, list_paths
 from findex.crawler import CrawlStats, FetchResult, canonicalize, crawl
+from findex.embed import (
+    DEFAULT_MODEL_DIR,
+    Mode,
+    SemanticIndex,
+    build_embeddings,
+    get_embedder,
+    search_mode,
+)
 from findex.index import Index, build_index
 from findex.parallel import ExecutorName, build_parallel, default_workers
 from findex.query import QuerySyntaxError, parse
-from findex.ranking import SCORERS, count_matches, make_snippet, read_document_text, search
+from findex.ranking import SCORERS, Snippet, count_matches, make_snippet, read_document_text
 from findex.store import load, open_index, save
+from findex.tokenize import tokenize
 from findex.utils import fmt_mib, peak_rss_bytes
 
 log = logging.getLogger("findex")
@@ -164,44 +173,91 @@ def search_cmd(
     query: Annotated[str, typer.Argument(help="e.g. '\"event loop\" (asyncio OR trio) NOT java'")],
     k: Annotated[int, typer.Option("--k", "-k", min=1, max=1000, help="results to show")] = 10,
     scorer: Annotated[Literal["bm25", "tfidf"], typer.Option(help="ranking function")] = "bm25",
+    mode: Annotated[
+        Mode, typer.Option(help="keyword (Boolean + BM25), semantic (embeddings) or hybrid (RRF)")
+    ] = "keyword",
+    model: Annotated[Path, typer.Option(help="MiniLM model directory")] = DEFAULT_MODEL_DIR,
     as_json: Annotated[bool, typer.Option("--json", help="JSON lines on stdout")] = False,
 ) -> None:
     """Search a saved index and show ranked results with snippets."""
     try:
-        parse(query)
+        terms = set(parse(query).terms())
     except QuerySyntaxError as exc:
-        fail(f"bad query: {exc}", 2)
+        if mode == "keyword":
+            fail(f"bad query: {exc}", 2)
+        terms = set(tokenize(query))
     if not index_path.exists():
         fail(f"index file not found: {index_path} (build it with `findex index`)", 2)
+    sem = embedder = None
+    if mode != "keyword":
+        if not SemanticIndex.exists(index_path):
+            fail(f"no embeddings for {index_path}: run `findex embed {index_path}`", 2)
+        sem = SemanticIndex.load(index_path)
+        try:
+            embedder = get_embedder(model)
+        except (FileNotFoundError, RuntimeError) as exc:
+            fail(str(exc), 2)
     t0 = time.perf_counter()
     with open_index(index_path) as index:
-        results = search(index, query, SCORERS[scorer], k)
-        total = count_matches(index, query)
+        hits = search_mode(index, query, mode, k=k, scorer=SCORERS[scorer], sem=sem,
+                           embedder=embedder)  # fmt: skip
+        total = count_matches(index, query) if mode == "keyword" else len(hits)
         took = (time.perf_counter() - t0) * 1000
-        terms = set(parse(query).terms())
-        rows: list[tuple[int, float, str, str, str]] = []
-        for r in results:
-            meta = index.doc_meta[r.doc_id]
-            snippet = make_snippet(read_document_text(meta.path), terms)
-            rows.append((r.doc_id, r.score, r.title, meta.path, snippet.highlight("[[", "]]")))
-            if not as_json:
-                rows[-1] = (*rows[-1][:4], snippet.highlight("\0", "\1"))
+        rows: list[tuple[int, float, str, str, Snippet]] = []
+        for h in hits:
+            meta = index.doc_meta[h.doc_id]
+            text = read_document_text(meta.path)
+            if h.chunk_start is not None:  # semantic: show the best chunk
+                text = text[h.chunk_start : h.chunk_start + 1200]
+            rows.append((h.doc_id, h.score, h.title, meta.path, make_snippet(text, terms)))
     log.info("%d matches, %d shown, %.1f ms including load", total, len(rows), took)
     if as_json:
         for rank, (doc_id, score, title, path, snip) in enumerate(rows, 1):
             line = {"rank": rank, "doc_id": doc_id, "score": round(score, 4), "title": title,
-                    "path": path, "snippet": snip}  # fmt: skip
+                    "path": path, "snippet": snip.highlight("[[", "]]")}  # fmt: skip
             print(json.dumps(line, ensure_ascii=False))
         return
-    table = Table(title=f"{total:,} matches for {query!r} ({scorer})", show_lines=True)
+    label = scorer if mode == "keyword" else mode
+    table = Table(title=f"{total:,} matches for {query!r} ({label})", show_lines=True)
     table.add_column("#", justify="right")
     table.add_column("score", justify="right")
     table.add_column("document", style="bold cyan", no_wrap=True)
     table.add_column("snippet")
     for rank, (_, score, title, _, snip) in enumerate(rows, 1):
-        styled = escape(snip).replace("\0", "[bold yellow]").replace("\1", "[/]")
-        table.add_row(str(rank), f"{score:.2f}", escape(title), styled)
+        styled = escape(snip.highlight("\0", "\1")).replace("\0", "[bold yellow]")
+        table.add_row(str(rank), f"{score:.3f}", escape(title), styled.replace("\1", "[/]"))
     out.print(table)
+
+
+@app.command("embed")
+def embed_cmd(
+    index_path: Annotated[Path, typer.Argument(metavar="INDEX", help="saved index file")],
+    model: Annotated[Path, typer.Option(help="MiniLM model directory")] = DEFAULT_MODEL_DIR,
+    words: Annotated[int, typer.Option(min=16, max=200, help="words per chunk")] = 128,
+    max_chunks: Annotated[int, typer.Option(min=1, help="chunks per document")] = 24,
+) -> None:
+    """Chunk every document and embed the chunks (semantic/hybrid search)."""
+    index = _load_index(index_path)
+    try:
+        embedder = get_embedder(model)
+    except (FileNotFoundError, RuntimeError) as exc:
+        fail(str(exc), 2)
+    t0 = time.perf_counter()
+    with Progress(
+        TextColumn("[bold]embedding"), BarColumn(), MofNCompleteColumn(), TimeElapsedColumn(),
+        console=err,
+    ) as progress:  # fmt: skip
+        task = progress.add_task("docs", total=index.num_docs)
+        sem = build_embeddings(index, embedder, words=words, max_chunks=max_chunks,
+                               progress=lambda n: progress.advance(task, n))  # fmt: skip
+    sem.save(index_path)
+    wall = time.perf_counter() - t0
+    emb, _ = SemanticIndex.paths(index_path)
+    out.print(
+        f"embedded [bold]{sem.E.shape[0]:,}[/] chunks of {index.num_docs:,} docs with "
+        f"{embedder.model_name} in {wall:.1f} s ({sem.E.shape[0] / wall:.0f} chunks/s) -> "
+        f"{emb} ({emb.stat().st_size / 2**20:.1f} MiB)"
+    )
 
 
 def _crawl_panel(stats: CrawlStats, max_pages: int) -> Table:

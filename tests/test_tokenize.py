@@ -52,3 +52,10 @@ def test_nfc_makes_equal() -> None:
 
 def test_offsets() -> None:
     assert list(tokenize_with_offsets("a bc")) == [("a", 0), ("bc", 2)]
+
+
+@pytest.mark.parametrize("text", ["", "Hello, World", "п’ять café́ read_csv 3.13", "'x' y'"])
+def test_tokens_list_equals_generator(text: str) -> None:
+    from findex.tokenize import tokens
+
+    assert tokens(text) == list(tokenize(text))

@@ -15,7 +15,7 @@ import httpx
 log = logging.getLogger(__name__)
 
 USER_AGENT = (
-    "findex-crawler/0.6 (student search-engine project by Nika Voronova; "
+    "findex-crawler/1.0 (student search-engine project by Nika Voronova; "
     "+https://github.com/8583009-glitch/findex)"
 )
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})

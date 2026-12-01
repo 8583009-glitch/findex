@@ -57,3 +57,27 @@ def test_merge_agrees_with_set_operations(a: list[int], b: list[int]) -> None:
 def test_tokenize_is_idempotent(text: str) -> None:
     tokens = list(tokenize(text))
     assert list(tokenize(" ".join(tokens))) == tokens
+
+
+SNIPPET_TEXT = st.text(alphabet="abcAB'’_- 1é́ß.\n", max_size=60)
+
+
+@given(SNIPPET_TEXT, st.sets(st.sampled_from(["a", "ab", "b", "ba", "a'b", "1", "é"]), max_size=3))
+@settings(max_examples=300)
+def test_snippet_fast_path_finds_the_same_tokens(text: str, terms: set[str]) -> None:
+    """Lab 8 optimisation: one regex over the normalised text finds exactly the tokens the
+    index tokenizer produces (tokenize = WORD_RE over normalize(text)) that are query terms."""
+    import unicodedata
+
+    from findex.ranking import _term_hits  # pyright: ignore[reportPrivateUsage]
+    from findex.tokenize import WORD_RE, normalize
+
+    norm = normalize(text)
+    fast = _term_hits(text, terms)
+    if unicodedata.is_normalized("NFC", text) and len(norm) == len(text):
+        truth = [(m.start(), m.end()) for m in WORD_RE.finditer(norm) if m.group() in terms]
+        assert [(s, e) for s, e, _ in fast] == truth
+    else:  # fallback path: per-token normalisation over the original text
+        slow = [(m.start(), m.end(), t) for m in WORD_RE.finditer(text)
+                if (t := normalize(m.group())) in terms]  # fmt: skip
+        assert fast == slow

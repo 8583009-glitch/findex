@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     index_path: Path = Field(default=Path("index.bin"), description="saved findex index")
     log_level: Literal["debug", "info", "warning", "error"] = "info"
     max_k: int = Field(default=50, ge=1, le=1000, description="upper bound for ?k=")
+    model_dir: Path = Field(
+        default=Path("models/all-MiniLM-L6-v2"), description="MiniLM ONNX model + vocab.txt"
+    )
     # Experiment switch for Lab 7 M2 only: serve /search from an `async def` route that runs
     # the CPU-bound search directly on the event loop. The default (False) is the plain `def`
     # route, which FastAPI runs in a worker thread and therefore never blocks the loop.

@@ -28,6 +28,7 @@ from markupsafe import Markup, escape
 
 from findex import __version__
 from findex.corpus import read_document_text, read_document_url
+from findex.embed import Mode, SemanticIndex, get_embedder, search_mode
 from findex.index import Index
 from findex.query import QuerySyntaxError, parse
 from findex.ranking import (
@@ -36,9 +37,9 @@ from findex.ranking import (
     count_matches,
     highlight_all,
     make_snippet,
-    search,
 )
 from findex.store import load
+from findex.tokenize import tokenize
 from findex.web.schemas import DocumentResponse, Health, SearchHit, SearchResponse, StatsResponse
 from findex.web.settings import Settings, get_settings
 
@@ -55,9 +56,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     app.state.started = time.time()
     app.state.index = None
     app.state.index_error = None
+    app.state.sem = None
+    app.state.embedder = None
     try:
         app.state.index = load(settings.index_path)
         log.info("loaded %s: %r", settings.index_path, app.state.index)
+        _ = app.state.index.numpy  # build the NumPy arrays now, not on the first request
+        if SemanticIndex.exists(settings.index_path):
+            try:
+                app.state.embedder = get_embedder(settings.model_dir)
+                app.state.sem = SemanticIndex.load(settings.index_path)
+                log.info("semantic search on: %d chunks", app.state.sem.E.shape[0])
+            except (FileNotFoundError, RuntimeError) as exc:
+                log.warning("semantic search off: %s", exc)
     except (OSError, ValueError, TypeError, EOFError) as exc:  # stay up; /health says 503
         app.state.index_error = f"{type(exc).__name__}: {exc}"
         log.error("could not load index %s: %s", settings.index_path, exc)
@@ -78,20 +89,35 @@ SettingsDep = Annotated[Settings, Depends(get_settings)]
 
 # --------------------------------------------------------------------------- search core
 def run_search(
-    index: Index, q: str, k: int, scorer: ScorerName, page: int
+    request: Request,
+    index: Index,
+    q: str,
+    k: int,
+    scorer: ScorerName,
+    page: int,
+    mode: Mode = "keyword",
 ) -> tuple[SearchResponse, list[Snippet]]:
     """Shared by the API and the HTML page. CPU-bound: tens of ms for broad OR queries."""
     t0 = time.perf_counter()
     try:
         terms = set(parse(q).terms())
     except QuerySyntaxError as exc:
-        raise HTTPException(422, detail=f"bad query: {exc}") from exc
-    top = search(index, q, SCORERS[scorer], k * page)
-    total = count_matches(index, q)
+        if mode == "keyword":
+            raise HTTPException(422, detail=f"bad query: {exc}") from exc
+        terms = set(tokenize(q))
+    sem, embedder = request.app.state.sem, request.app.state.embedder
+    if mode != "keyword" and (sem is None or embedder is None):
+        raise HTTPException(422, detail=f"mode={mode} unavailable: embeddings not built")
+    top = search_mode(index, q, mode, k=k * page, scorer=SCORERS[scorer], sem=sem,
+                      embedder=embedder)  # fmt: skip
+    total = count_matches(index, q) if mode == "keyword" else len(top)
     hits: list[SearchHit] = []
     snippets: list[Snippet] = []
     for r in top[(page - 1) * k : page * k]:
-        snip = make_snippet(read_document_text(index.doc_meta[r.doc_id].path), terms)
+        text = read_document_text(index.doc_meta[r.doc_id].path)
+        if r.chunk_start is not None:
+            text = text[r.chunk_start : r.chunk_start + 1200]
+        snip = make_snippet(text, terms)
         snippets.append(snip)
         hits.append(
             SearchHit(
@@ -104,6 +130,7 @@ def run_search(
         )
     resp = SearchResponse(
         query=q,
+        mode=mode,
         scorer=scorer,
         total=total,
         page=page,
@@ -181,27 +208,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         @app.get("/search", response_model=SearchResponse, tags=["api"])
         async def search_async(  # pyright: ignore[reportUnusedFunction]
+            request: Request,
             index: IndexDep,
             q: Annotated[str, Query(min_length=1, max_length=500, description="query")],
             k: Annotated[int, Query(ge=1, le=max_k, description="results per page")] = 10,
             scorer: Annotated[ScorerName, Query(description="ranking function")] = "bm25",
             page: Annotated[int, Query(ge=1, le=100, description="1-based page")] = 1,
+            mode: Annotated[Mode, Query(description="keyword | semantic | hybrid")] = "keyword",
         ) -> SearchResponse:
-            return run_search(index, q, k, scorer, page)[0]
+            return run_search(request, index, q, k, scorer, page, mode)[0]
 
     else:
 
         @app.get("/search", response_model=SearchResponse, tags=["api"])
         def search_sync(  # pyright: ignore[reportUnusedFunction]
+            request: Request,
             index: IndexDep,
             q: Annotated[str, Query(min_length=1, max_length=500, description="query")],
             k: Annotated[int, Query(ge=1, le=max_k, description="results per page")] = 10,
             scorer: Annotated[ScorerName, Query(description="ranking function")] = "bm25",
             page: Annotated[int, Query(ge=1, le=100, description="1-based page")] = 1,
+            mode: Annotated[Mode, Query(description="keyword | semantic | hybrid")] = "keyword",
         ) -> SearchResponse:
             """Ranked search. A plain ``def``: FastAPI runs it in a thread pool, so the CPU work
             does not stall the event loop (measured: README, Lab 7)."""
-            return run_search(index, q, k, scorer, page)[0]
+            return run_search(request, index, q, k, scorer, page, mode)[0]
 
     @app.get("/docs/{doc_id}", response_model=DocumentResponse, tags=["api"])
     def get_document(index: IndexDep, doc_id: int) -> DocumentResponse:  # pyright: ignore[reportUnusedFunction]
@@ -229,6 +260,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             postings=sum(len(p) for p in index.postings.values()),
             avg_doc_length=round(index.avg_doc_length, 2),
             positions=index.positions,
+            semantic=request.app.state.sem is not None,
+            chunks=0 if request.app.state.sem is None else int(request.app.state.sem.E.shape[0]),
             uptime_s=round(time.time() - request.app.state.started, 1),
         )
 
@@ -247,9 +280,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         q: str = "",
         scorer: ScorerName = "bm25",
         page: Annotated[int, Query(ge=1, le=100)] = 1,
+        mode: Mode = "keyword",
     ) -> Response:
         ctx: dict[str, object] = {
             "q": q,
+            "mode": mode,
+            "semantic": request.app.state.sem is not None,
             "scorer": scorer,
             "page": page,
             "error": None,
@@ -260,7 +296,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ctx["error"] = "The index is not loaded yet."
         elif q.strip():
             try:
-                resp, snippets = run_search(index, q, 10, scorer, page)
+                resp, snippets = run_search(request, index, q, 10, scorer, page, mode)
                 ctx["resp"] = resp
                 ctx["rows"] = [
                     (hit, highlight_html(s)) for hit, s in zip(resp.results, snippets, strict=True)
@@ -290,6 +326,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "url": read_document_url(meta.path),
                 "length": index.doc_length(doc_id),
                 "scorer": "bm25",
+                "mode": "keyword",
+                "semantic": request.app.state.sem is not None,
                 "version": __version__,
             },
         )

@@ -19,6 +19,7 @@ class SearchHit(BaseModel):
 
 class SearchResponse(BaseModel):
     query: str
+    mode: Literal["keyword", "semantic", "hybrid"] = "keyword"
     scorer: Literal["bm25", "tfidf"]
     total: int = Field(description="documents matching the Boolean query")
     page: int
@@ -46,6 +47,8 @@ class StatsResponse(BaseModel):
     postings: int
     avg_doc_length: float
     positions: bool
+    semantic: bool = Field(description="embeddings loaded: mode=semantic|hybrid available")
+    chunks: int = 0
     uptime_s: float
 
 

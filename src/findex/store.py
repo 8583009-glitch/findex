@@ -166,6 +166,24 @@ def _read_bin(path: Path) -> tuple[BinHeader, list[array[int]]]:
     return header, blocks
 
 
+def read_bin_layout(path: Path) -> tuple[BinHeader, dict[str, tuple[int, int]]]:
+    """Header + ``{block: (byte offset of the data, item count)}`` without reading the arrays,
+    so NumPy can map them directly (``np.frombuffer`` / ``np.memmap``)."""
+    names = ["term_offsets", "doc_ids", "tfs", "pos_offsets", "positions"]
+    sizes = {"term_offsets": 8, "doc_ids": 4, "tfs": 4, "pos_offsets": 8, "positions": 4}
+    with path.open("rb") as f:
+        if f.read(len(MAGIC)) != MAGIC:
+            raise ValueError(f"{path}: not a findex binary index")
+        (hlen,) = struct.unpack("<Q", f.read(8))
+        header = cast(BinHeader, json.loads(f.read(hlen)))
+        layout: dict[str, tuple[int, int]] = {}
+        for name in names[: 5 if header["positions"] else 3]:
+            (count,) = struct.unpack("<Q", f.read(8))
+            layout[name] = (f.tell(), count)
+            f.seek(count * sizes[name], 1)
+    return header, layout
+
+
 def load_bin(path: Path) -> InvertedIndex:
     header, blocks = _read_bin(path)
     term_offsets, doc_ids, tfs = blocks[:3]

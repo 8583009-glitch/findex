@@ -18,5 +18,7 @@ build/
 .ruff_cache/
 .coverage
 htmlcov/
-.benchmarks/
+
 .hypothesis/
+models/
+*.prof

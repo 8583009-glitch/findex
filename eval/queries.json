@@ -1,25 +1,208 @@
 {
-  "_doc": "Hand-labelled relevance for P@5. A result is relevant if its title equals an entry of `relevant` or starts with an entry that ends with '.'. Labels were written from knowledge of the libraries BEFORE looking at the rankings. `kind`: keyword = written with the words the docs use; paraphrase = (Lab 8) deliberately avoids the words of the relevant docs.",
-  "queries": [
-    {"q": "parse command line arguments", "kind": "keyword",
-     "relevant": ["argparse", "optparse", "getopt", "click.parser", "click.core", "click.decorators", "_pytest.config.argparsing", "shlex"]},
-    {"q": "read csv file", "kind": "keyword",
-     "relevant": ["csv", "pandas.io.parsers.", "numpy.lib._npyio_impl", "pandas.io.common"]},
-    {"q": "event loop coroutine", "kind": "keyword",
-     "relevant": ["asyncio.", "anyio._backends._asyncio", "anyio._core._eventloop", "anyio.abc._eventloop", "anyio.lowlevel", "anyio.from_thread"]},
-    {"q": "http request headers", "kind": "keyword",
-     "relevant": ["http.client", "http.server", "urllib.request", "requests.", "urllib3.", "starlette.requests", "starlette.datastructures", "werkzeug.datastructures.headers", "werkzeug.http", "werkzeug.sansio.http", "werkzeug.wrappers.request", "wsgiref.headers", "flask.wrappers", "uvicorn.protocols."]},
-    {"q": "json encode decode", "kind": "keyword",
-     "relevant": ["json", "json.encoder", "json.decoder", "pandas.io.json.", "flask.json", "flask.json.", "requests.models", "pydantic.json_schema", "pydantic.deprecated.json", "starlette.responses"]},
-    {"q": "regular expression pattern match", "kind": "keyword",
-     "relevant": ["re", "re.", "fnmatch", "glob", "pandas.core.strings.accessor", "pygments.regexopt", "pygments.lexer"]},
-    {"q": "sparse matrix", "kind": "keyword",
-     "relevant": ["scipy.sparse.", "scipy.sparse"]},
-    {"q": "shortest path graph", "kind": "keyword",
-     "relevant": ["networkx.algorithms.shortest_paths.", "scipy.sparse.csgraph", "scipy.sparse.csgraph.", "networkx.algorithms.simple_paths", "networkx.algorithms.flow.shortestaugmentingpath"]},
-    {"q": "fast fourier transform", "kind": "keyword",
-     "relevant": ["numpy.fft", "numpy.fft.", "scipy.fft", "scipy.fft.", "scipy.fftpack", "scipy.fftpack.", "scipy.signal._short_time_fft", "scipy.signal._spectral_py"]},
-    {"q": "compress file archive", "kind": "keyword",
-     "relevant": ["gzip", "bz2", "lzma", "zipfile", "zipfile.", "tarfile", "shutil", "zipapp", "starlette.middleware.gzip"]}
-  ]
+ "_doc": "Hand-labelled relevance for P@5. A result is relevant if its title equals an entry of `relevant` or starts with an entry that ends with '.'. Labels were written from knowledge of the libraries BEFORE looking at the rankings. `kind`: keyword = written with the words the docs use; paraphrase = (Lab 8) deliberately avoids the words of the relevant docs.",
+ "queries": [
+  {
+   "q": "parse command line arguments",
+   "kind": "keyword",
+   "relevant": [
+    "argparse",
+    "optparse",
+    "getopt",
+    "click.parser",
+    "click.core",
+    "click.decorators",
+    "_pytest.config.argparsing",
+    "shlex"
+   ]
+  },
+  {
+   "q": "read csv file",
+   "kind": "keyword",
+   "relevant": [
+    "csv",
+    "pandas.io.parsers.",
+    "numpy.lib._npyio_impl",
+    "pandas.io.common"
+   ]
+  },
+  {
+   "q": "event loop coroutine",
+   "kind": "keyword",
+   "relevant": [
+    "asyncio.",
+    "anyio._backends._asyncio",
+    "anyio._core._eventloop",
+    "anyio.abc._eventloop",
+    "anyio.lowlevel",
+    "anyio.from_thread"
+   ]
+  },
+  {
+   "q": "http request headers",
+   "kind": "keyword",
+   "relevant": [
+    "http.client",
+    "http.server",
+    "urllib.request",
+    "requests.",
+    "urllib3.",
+    "starlette.requests",
+    "starlette.datastructures",
+    "werkzeug.datastructures.headers",
+    "werkzeug.http",
+    "werkzeug.sansio.http",
+    "werkzeug.wrappers.request",
+    "wsgiref.headers",
+    "flask.wrappers",
+    "uvicorn.protocols."
+   ]
+  },
+  {
+   "q": "json encode decode",
+   "kind": "keyword",
+   "relevant": [
+    "json",
+    "json.encoder",
+    "json.decoder",
+    "pandas.io.json.",
+    "flask.json",
+    "flask.json.",
+    "requests.models",
+    "pydantic.json_schema",
+    "pydantic.deprecated.json",
+    "starlette.responses"
+   ]
+  },
+  {
+   "q": "regular expression pattern match",
+   "kind": "keyword",
+   "relevant": [
+    "re",
+    "re.",
+    "fnmatch",
+    "glob",
+    "pandas.core.strings.accessor",
+    "pygments.regexopt",
+    "pygments.lexer"
+   ]
+  },
+  {
+   "q": "sparse matrix",
+   "kind": "keyword",
+   "relevant": [
+    "scipy.sparse.",
+    "scipy.sparse"
+   ]
+  },
+  {
+   "q": "shortest path graph",
+   "kind": "keyword",
+   "relevant": [
+    "networkx.algorithms.shortest_paths.",
+    "scipy.sparse.csgraph",
+    "scipy.sparse.csgraph.",
+    "networkx.algorithms.simple_paths",
+    "networkx.algorithms.flow.shortestaugmentingpath"
+   ]
+  },
+  {
+   "q": "fast fourier transform",
+   "kind": "keyword",
+   "relevant": [
+    "numpy.fft",
+    "numpy.fft.",
+    "scipy.fft",
+    "scipy.fft.",
+    "scipy.fftpack",
+    "scipy.fftpack.",
+    "scipy.signal._short_time_fft",
+    "scipy.signal._spectral_py"
+   ]
+  },
+  {
+   "q": "compress file archive",
+   "kind": "keyword",
+   "relevant": [
+    "gzip",
+    "bz2",
+    "lzma",
+    "zipfile",
+    "zipfile.",
+    "tarfile",
+    "shutil",
+    "zipapp",
+    "starlette.middleware.gzip"
+   ]
+  },
+  {
+   "q": "turn the switches typed after a program name into variables",
+   "kind": "paraphrase",
+   "relevant": [
+    "argparse",
+    "optparse",
+    "getopt",
+    "click.parser",
+    "click.core",
+    "click.decorators",
+    "_pytest.config.argparsing",
+    "shlex"
+   ]
+  },
+  {
+   "q": "shrink data so it takes less disk space",
+   "kind": "paraphrase",
+   "relevant": [
+    "gzip",
+    "bz2",
+    "lzma",
+    "zipfile",
+    "zipfile.",
+    "tarfile",
+    "shutil",
+    "zipapp",
+    "starlette.middleware.gzip",
+    "zlib"
+   ]
+  },
+  {
+   "q": "quickest route between two places on a map",
+   "kind": "paraphrase",
+   "relevant": [
+    "networkx.algorithms.shortest_paths.",
+    "scipy.sparse.csgraph",
+    "scipy.sparse.csgraph.",
+    "networkx.algorithms.simple_paths",
+    "networkx.algorithms.flow.shortestaugmentingpath"
+   ]
+  },
+  {
+   "q": "split a sound wave into the frequencies it is made of",
+   "kind": "paraphrase",
+   "relevant": [
+    "numpy.fft",
+    "numpy.fft.",
+    "scipy.fft",
+    "scipy.fft.",
+    "scipy.fftpack",
+    "scipy.fftpack.",
+    "scipy.signal._short_time_fft",
+    "scipy.signal._spectral_py"
+   ]
+  },
+  {
+   "q": "run many slow network waits at the same time in one thread",
+   "kind": "paraphrase",
+   "relevant": [
+    "asyncio.",
+    "anyio._backends._asyncio",
+    "anyio._core._eventloop",
+    "anyio.abc._eventloop",
+    "anyio.lowlevel",
+    "anyio.from_thread",
+    "selectors",
+    "concurrent.futures.thread",
+    "concurrent.futures._base"
+   ]
+  }
+ ]
 }

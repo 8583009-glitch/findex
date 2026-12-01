@@ -23,11 +23,15 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import islice
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from findex.corpus import Document, iter_documents
 from findex.models import DocMeta, Posting
-from findex.tokenize import tokenize
+from findex.tokenize import tokenize, tokens
 from findex.utils import fmt_mib, peak_rss_bytes, timed
+
+if TYPE_CHECKING:
+    from findex.vector import NumpyIndex
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +95,13 @@ class Index(Mapping[str, list[Posting]]):
         """Computed once on first access, then stored in the instance ``__dict__``."""
         return sum(self.doc_lengths.values()) / self.num_docs if self.num_docs else 0.0
 
+    @cached_property
+    def numpy(self) -> NumpyIndex:
+        """Array copy of the postings for the vectorised scorer (Lab 8), built on first use."""
+        from findex.vector import NumpyIndex
+
+        return NumpyIndex.from_index(self)
+
     def doc_length(self, doc_id: int) -> int:
         return self.doc_lengths[doc_id]
 
@@ -110,6 +121,7 @@ class Index(Mapping[str, list[Posting]]):
         self.doc_lengths = {}
         self.doc_meta = {}
         self.__dict__.pop("avg_doc_length", None)
+        self.__dict__.pop("numpy", None)
         self.closed = True
 
 
@@ -123,7 +135,7 @@ def _doc_terms(doc: Document, positions: bool) -> dict[str, list[int]] | Counter
         for i, tok in enumerate(tokenize(doc.text)):
             pos[tok].append(i)
         return pos
-    return Counter(tokenize(doc.text))
+    return Counter(tokens(doc.text))
 
 
 PostingFactory = Callable[[int, int, tuple[int, ...]], Posting]

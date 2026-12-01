@@ -16,7 +16,8 @@ import heapq
 import logging
 import math
 import re
-from collections import defaultdict
+import unicodedata
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Literal, Protocol
@@ -90,10 +91,23 @@ class SearchResult:
         object.__setattr__(self, "sort_key", (-self.score, self.doc_id))
 
 
+Engine = Literal["numpy", "python"]
+
+
 @lru_cache(maxsize=256)
-def ranked_ids(index: Index, query: str, scorer: Scorer, k: int) -> tuple[tuple[int, float], ...]:
+def ranked_ids(
+    index: Index, query: str, scorer: Scorer, k: int, engine: Engine = "python"
+) -> tuple[tuple[int, float], ...]:
     """The cached query -> (doc_id, score) path. Hashable arguments only: Index hashes by
-    identity, scorers are frozen dataclasses, the query is a string."""
+    identity, scorers are frozen dataclasses, the query is a string.
+
+    ``engine="numpy"`` delegates to the vectorised twin in ``vector.py`` (Lab 8), which returns
+    exactly the same tuple; ``"python"`` is the Lab 3 per-posting loop below.
+    """
+    if engine == "numpy":
+        from findex.vector import ranked_ids_np
+
+        return ranked_ids_np(index.numpy, query, scorer, k, index)
     tree = parse(query)
     matched = set(tree.evaluate(index))
     if not matched:
@@ -111,11 +125,11 @@ def ranked_ids(index: Index, query: str, scorer: Scorer, k: int) -> tuple[tuple[
 
 @timed
 def search(
-    index: Index, query: str, scorer: Scorer | None = None, k: int = 10
+    index: Index, query: str, scorer: Scorer | None = None, k: int = 10, engine: Engine = "numpy"
 ) -> list[SearchResult]:
     scorer = scorer if scorer is not None else BM25()
     before = ranked_ids.cache_info().hits
-    top = ranked_ids(index, query, scorer, k)
+    top = ranked_ids(index, query, scorer, k, engine)
     if ranked_ids.cache_info().hits > before:
         log.info("cache hit for %r (%s)", query, ranked_ids.cache_info())
     return [SearchResult(doc_id, score, index.doc_meta[doc_id].title) for doc_id, score in top]
@@ -144,26 +158,58 @@ class Snippet:
 _WS_RE = re.compile(r"\s+")
 
 
-def make_snippet(text: str, terms: set[str], radius: int = 80) -> Snippet:
-    """A window of ±``radius`` characters around the best match.
+def _term_hits(text: str, terms: set[str]) -> list[tuple[int, int, str]]:
+    """(start, end, normalised term) of every token of ``text`` that is a query term.
 
-    "Best" = the match with the most *distinct* query terms within the window. Matching runs
-    the corpus regex over the original text and compares *normalised* tokens, so offsets
-    stay valid for the original text (case and accents are preserved in the output).
+    Fast path (Lab 8 hotspot): normalise the whole text once and let one regex built from
+    the query terms find the hits in C. Valid only when normalisation maps characters 1:1:
+    the text is already NFC (composition would shorten it) and ``casefold`` expands nothing
+    (``ß`` -> ``ss``; casefold never shortens, so equal length means no expansion). Hypothesis
+    found the case that "equal total length" alone misses: ``"ß_A\u0301"`` — NFC removes one
+    character, casefold adds one. Otherwise fall back to normalising token by token.
     """
-    hits = [
+    if not terms:
+        return []
+    norm = normalize(text)
+    if unicodedata.is_normalized("NFC", text) and len(norm) == len(text):
+        alternation = "|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True))
+        # a whole token: not glued to letters/digits, nor to an apostrophe+letter on either side
+        pattern = re.compile(rf"(?<![^\W_])(?<![^\W_]')(?:{alternation})(?![^\W_])(?!'[^\W_])")
+        return [(m.start(), m.end(), m.group()) for m in pattern.finditer(norm)]
+    return [
         (m.start(), m.end(), tok)
         for m in WORD_RE.finditer(text)
         if (tok := normalize(m.group())) in terms
     ]
+
+
+def make_snippet(text: str, terms: set[str], radius: int = 80) -> Snippet:
+    """A window of ±``radius`` characters around the best match.
+
+    "Best" = the match with the most *distinct* query terms within ``radius`` (two pointers over
+    the sorted hits: O(hits), not O(hits²)). Offsets refer to the original text, so case and
+    accents are preserved in the output.
+    """
+    hits = _term_hits(text, terms)
     if not hits:
         head = _WS_RE.sub(" ", text[: 2 * radius]).strip()
         return Snippet(head + ("…" if len(text) > 2 * radius else ""), ())
     best_start, best_count = hits[0][0], 0
+    window: Counter[str] = Counter()
+    lo_i = hi_i = 0
     for s, _, _ in hits:
-        distinct = len({t for s2, _, t in hits if abs(s2 - s) <= radius})
-        if distinct > best_count:
-            best_start, best_count = s, distinct
+        while hi_i < len(hits) and hits[hi_i][0] <= s + radius:
+            window[hits[hi_i][2]] += 1
+            hi_i += 1
+        while hits[lo_i][0] < s - radius:
+            window[hits[lo_i][2]] -= 1
+            if not window[hits[lo_i][2]]:
+                del window[hits[lo_i][2]]
+            lo_i += 1
+        if len(window) > best_count:
+            best_start, best_count = s, len(window)
+            if best_count == len(terms):
+                break
     lo, hi = max(0, best_start - radius), min(len(text), best_start + radius)
     while lo > 0 and not text[lo - 1].isspace():  # do not cut words in half
         lo -= 1
@@ -189,7 +235,4 @@ def make_snippet(text: str, terms: set[str], radius: int = 80) -> Snippet:
 
 def highlight_all(text: str, terms: set[str]) -> Snippet:
     """The whole text (whitespace kept) with every occurrence of ``terms`` marked."""
-    spans = tuple(
-        (m.start(), m.end()) for m in WORD_RE.finditer(text) if normalize(m.group()) in terms
-    )
-    return Snippet(text, spans)
+    return Snippet(text, tuple((s, e) for s, e, _ in _term_hits(text, terms)))

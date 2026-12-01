@@ -44,3 +44,13 @@ def tokenize_with_offsets(text: str) -> Iterator[tuple[str, int]]:
     """Yield ``(token, start_offset)``; offsets refer to the normalised text."""
     for match in WORD_RE.finditer(normalize(text)):
         yield match.group(), match.start()
+
+
+def tokens(text: str) -> list[str]:
+    """All tokens of ``text`` as a list, in one C-level ``re.findall`` call.
+
+    Same tokens as ``list(tokenize(text))`` (tested), but without resuming a Python generator
+    frame 3 million times. Lab 8 hotspot #1: the index build uses this when it needs counts
+    only; the generator stays the streaming API (Lab 1) and the positions path.
+    """
+    return WORD_RE.findall(normalize(text))
