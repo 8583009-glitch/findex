@@ -12,18 +12,21 @@ import tempfile
 import time
 import tracemalloc
 from pathlib import Path
+from typing import cast
 
 from findex.corpus import iter_documents
-from findex.index import build_array_index, build_index
+from findex.index import PostingFactory, build_array_index, build_index
 from findex.models import PlainPosting, Posting
 from findex.store import load_pickle, save_pickle
 
 root = Path(sys.argv[1])
 variants = {
     "`list[Posting]`, plain `@dataclass`": lambda: build_index(
-        iter_documents(root), posting_cls=PlainPosting
+        iter_documents(root), posting_factory=cast(PostingFactory, PlainPosting)
     ),
-    "`list[Posting]`, `slots=True`": lambda: build_index(iter_documents(root), posting_cls=Posting),
+    "`list[Posting]`, `slots=True`": lambda: build_index(
+        iter_documents(root), posting_factory=Posting
+    ),
     "`array('I')` pairs, no objects": lambda: build_array_index(iter_documents(root)),
     "`slots=True` + positions": lambda: build_index(iter_documents(root), positions=True),
 }

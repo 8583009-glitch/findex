@@ -1,0 +1,214 @@
+"""The ``findex`` command line tool (installed by ``[project.scripts]``).
+
+    findex [-v|-vv] index  <corpus> --out index.bin [--positions] [--limit N]
+    findex [-v|-vv] search <index> "<query>" [--k 10] [--scorer bm25|tfidf] [--json]
+    findex [-v|-vv] stats  <index> [--top 20]
+
+Results go to **stdout**; progress bars, logs and errors go to **stderr**, so
+``findex search ix.bin "q" --json | jq .title`` pipes clean JSON lines.
+Logging is configured exactly once, here, in the root callback.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections import Counter
+from collections.abc import Iterable, Iterator
+from itertools import islice
+from pathlib import Path
+from typing import Annotated, Literal, NoReturn
+
+import typer
+from rich.console import Console
+from rich.logging import RichHandler
+from rich.markup import escape
+from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
+from rich.table import Table
+
+from findex import __version__
+from findex.corpus import Document, iter_documents, list_paths
+from findex.index import Index, build_index
+from findex.query import QuerySyntaxError, parse
+from findex.ranking import SCORERS, count_matches, make_snippet, read_document_text, search
+from findex.store import load, open_index, save
+from findex.utils import fmt_mib, peak_rss_bytes
+
+log = logging.getLogger("findex")
+out = Console()  # stdout: results
+err = Console(stderr=True)  # stderr: progress, logs, errors
+
+app = typer.Typer(
+    name="findex",
+    help="findex — full-text search over a folder of documents.",
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+    add_completion=False,
+)
+
+
+def fail(message: str, code: int = 1) -> NoReturn:
+    """An *expected* error (bad input): one line on stderr, non-zero exit, no traceback."""
+    err.print(f"[bold red]error:[/] {escape(message)}")
+    raise typer.Exit(code)
+
+
+def configure_logging(verbosity: int) -> None:
+    level = {0: logging.WARNING, 1: logging.INFO}.get(verbosity, logging.DEBUG)
+    logging.basicConfig(
+        level=level,
+        format="%(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+        handlers=[RichHandler(console=err, show_path=False, rich_tracebacks=False)],
+        force=True,
+    )
+
+
+def version_callback(value: bool) -> None:
+    if value:
+        out.print(f"findex {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    verbose: Annotated[
+        int, typer.Option("--verbose", "-v", count=True, help="-v: info, -vv: debug (stderr)")
+    ] = 0,
+    version: Annotated[
+        bool,
+        typer.Option("--version", callback=version_callback, is_eager=True, help="Show version"),
+    ] = False,
+) -> None:
+    """findex — full-text search over a folder of documents."""
+    configure_logging(verbose)
+
+
+def _load_index(path: Path) -> Index:
+    if not path.exists():
+        fail(f"index file not found: {path} (build it with `findex index`)", 2)
+    try:
+        return load(path)
+    except (ValueError, TypeError, EOFError) as exc:
+        fail(f"cannot read index {path}: {exc}", 2)
+
+
+def _with_progress(docs: Iterable[Document], progress: Progress, total: int) -> Iterator[Document]:
+    task = progress.add_task("indexing", total=total)
+    for doc in docs:
+        yield doc
+        progress.advance(task)
+
+
+@app.command("index")
+def index_cmd(
+    corpus: Annotated[Path, typer.Argument(help="folder of .txt/.md files or a .jsonl file")],
+    out_path: Annotated[Path, typer.Option("--out", "-o", help="index file: .bin, .pkl, .json")],
+    positions: Annotated[bool, typer.Option(help="store token positions (phrases)")] = False,
+    limit: Annotated[int | None, typer.Option(min=1, help="only the first N documents")] = None,
+) -> None:
+    """Build an index from a corpus and save it."""
+    if not corpus.exists():
+        fail(f"corpus not found: {corpus}", 2)
+    if out_path.suffix not in (".bin", ".pkl", ".pickle", ".json"):
+        fail(f"unknown index format {out_path.suffix!r}: use .bin, .pkl or .json", 2)
+    total = len(list_paths(corpus)) if corpus.is_dir() else 0
+    if limit is not None and total:
+        total = min(total, limit)
+    t0 = time.perf_counter()
+    with Progress(
+        TextColumn("[bold]{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TimeElapsedColumn(),
+        console=err,
+        transient=False,
+    ) as progress:
+        docs = _with_progress(islice(iter_documents(corpus), limit), progress, total or 0)
+        index = build_index(docs, positions=positions)
+    t_build = time.perf_counter() - t0
+    save(index, out_path)
+    n_post = sum(len(p) for p in index.postings.values())
+    out.print(
+        f"indexed [bold]{index.num_docs:,}[/] docs, {len(index):,} terms, {n_post:,} postings "
+        f"in {t_build:.2f} s -> {out_path} ({out_path.stat().st_size / 2**20:.1f} MiB), "
+        f"peak RSS {fmt_mib(peak_rss_bytes())}"
+    )
+
+
+@app.command("search")
+def search_cmd(
+    index_path: Annotated[Path, typer.Argument(metavar="INDEX", help="saved index file")],
+    query: Annotated[str, typer.Argument(help="e.g. '\"event loop\" (asyncio OR trio) NOT java'")],
+    k: Annotated[int, typer.Option("--k", "-k", min=1, max=1000, help="results to show")] = 10,
+    scorer: Annotated[Literal["bm25", "tfidf"], typer.Option(help="ranking function")] = "bm25",
+    as_json: Annotated[bool, typer.Option("--json", help="JSON lines on stdout")] = False,
+) -> None:
+    """Search a saved index and show ranked results with snippets."""
+    try:
+        parse(query)
+    except QuerySyntaxError as exc:
+        fail(f"bad query: {exc}", 2)
+    if not index_path.exists():
+        fail(f"index file not found: {index_path} (build it with `findex index`)", 2)
+    t0 = time.perf_counter()
+    with open_index(index_path) as index:
+        results = search(index, query, SCORERS[scorer], k)
+        total = count_matches(index, query)
+        took = (time.perf_counter() - t0) * 1000
+        terms = set(parse(query).terms())
+        rows: list[tuple[int, float, str, str, str]] = []
+        for r in results:
+            meta = index.doc_meta[r.doc_id]
+            snippet = make_snippet(read_document_text(meta.path), terms)
+            rows.append((r.doc_id, r.score, r.title, meta.path, snippet.highlight("[[", "]]")))
+            if not as_json:
+                rows[-1] = (*rows[-1][:4], snippet.highlight("\0", "\1"))
+    log.info("%d matches, %d shown, %.1f ms including load", total, len(rows), took)
+    if as_json:
+        for rank, (doc_id, score, title, path, snip) in enumerate(rows, 1):
+            line = {"rank": rank, "doc_id": doc_id, "score": round(score, 4), "title": title,
+                    "path": path, "snippet": snip}  # fmt: skip
+            print(json.dumps(line, ensure_ascii=False))
+        return
+    table = Table(title=f"{total:,} matches for {query!r} ({scorer})", show_lines=True)
+    table.add_column("#", justify="right")
+    table.add_column("score", justify="right")
+    table.add_column("document", style="bold cyan", no_wrap=True)
+    table.add_column("snippet")
+    for rank, (_, score, title, _, snip) in enumerate(rows, 1):
+        styled = escape(snip).replace("\0", "[bold yellow]").replace("\1", "[/]")
+        table.add_row(str(rank), f"{score:.2f}", escape(title), styled)
+    out.print(table)
+
+
+@app.command("stats")
+def stats_cmd(
+    index_path: Annotated[Path, typer.Argument(metavar="INDEX", help="saved index file")],
+    top: Annotated[int, typer.Option(min=1, help="how many frequent terms to list")] = 20,
+) -> None:
+    """Corpus statistics from a saved index (the Lab 1 numbers)."""
+    index = _load_index(index_path)
+    cf: Counter[str] = Counter({t: sum(p.tf for p in pl) for t, pl in index.postings.items()})
+    summary = Table(title=f"{index_path}", show_header=False)
+    summary.add_column(style="bold")
+    summary.add_column(justify="right")
+    summary.add_row("documents", f"{index.num_docs:,}")
+    summary.add_row("tokens", f"{sum(index.doc_lengths.values()):,}")
+    summary.add_row("vocabulary", f"{len(index):,}")
+    summary.add_row("postings", f"{sum(len(p) for p in index.postings.values()):,}")
+    summary.add_row("avg doc length", f"{index.avg_doc_length:,.1f}")
+    summary.add_row("positions", "yes" if index.positions else "no")
+    summary.add_row("file size", f"{index_path.stat().st_size / 2**20:.1f} MiB")
+    out.print(summary)
+    terms = Table(title=f"top-{top} terms")
+    for col in ("#", "term", "count", "df"):
+        terms.add_column(col, justify="right" if col != "term" else "left")
+    for rank, (term, n) in enumerate(cf.most_common(top), 1):
+        terms.add_row(str(rank), escape(term), f"{n:,}", f"{index.df(term):,}")
+    out.print(terms)
+
+
+if __name__ == "__main__":
+    app()

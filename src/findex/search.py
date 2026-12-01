@@ -124,7 +124,14 @@ def boolean_search(index: InvertedIndex, query: str, engine: Engine = "merge") -
 
 def main(argv: list[str] | None = None) -> None:
     from findex.query import QuerySyntaxError
-    from findex.ranking import SCORERS, count_matches, make_snippet, read_document_text, search
+    from findex.ranking import (
+        SCORERS,
+        SearchResult,
+        count_matches,
+        make_snippet,
+        read_document_text,
+        search,
+    )
     from findex.store import open_index
 
     ap = argparse.ArgumentParser(prog="python -m findex.search", description="Search an index")
@@ -153,6 +160,7 @@ def main(argv: list[str] | None = None) -> None:
             for doc_id in hits[: args.k]:
                 print(f"  [{doc_id:>5}] {index.doc_meta[doc_id].title}")
         else:
+            results: list[SearchResult] = []
             try:
                 for _ in range(args.repeat):
                     results = search(index, args.query, SCORERS[args.scorer], args.k)

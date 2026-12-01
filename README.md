@@ -1,5 +1,7 @@
 # findex — пошукова система по документації Python
 
+[![CI](https://github.com/8583009-glitch/findex/actions/workflows/ci.yml/badge.svg)](https://github.com/8583009-glitch/findex/actions/workflows/ci.yml)
+
 Навчальний проєкт курсу «Python — Build a Search Engine». Автор: **Ніка Воронова**.
 
 Кожна лабораторна додає одну особливість мови та один крок проєкту; стан після кожної лаби
@@ -41,6 +43,8 @@ src/findex/
   query.py       рекурсивний парсер запитів -> дерево вузлів     (лаба 3)
   ranking.py     Scorer: TfIdf / BM25, search(top-k), снипети    (лаба 3)
   utils.py       @timed, пік RSS                                 (лаба 3)
+  cli.py         typer-застосунок `findex index|search|stats`    (лаба 4)
+.github/workflows/ci.yml  ruff + pyright strict + pytest на push/PR
 eval/                     розмічені запити + P@5
 scripts/build_corpus.py   генерація корпусу
 bench/                    скрипти вимірювань
@@ -333,3 +337,94 @@ TF-IDF виграв на `json encode decode` і `shortest path graph`. Част
 `setuptools._distutils.archive_util` для «compress file archive» насправді релевантний, але
 мітки я не змінювала після перегляду результатів. Вибірка маленька й шумна — важлива сама
 звичка вимірювати ранжування.
+
+---
+
+## Лаба 4 — типи, тести, пакування і CLI
+
+### Встановлення
+
+```bash
+uv sync                                   # залежності + dev-група (з uv.lock)
+uv tool install .                         # кладе команду findex у PATH
+# або з релізу:
+uv tool install https://github.com/8583009-glitch/findex/releases/download/v0.4.0/findex-0.4.0-py3-none-any.whl
+findex --help
+```
+
+### Команди
+
+```bash
+findex index data/pydocs --out index.bin --positions      # rich-прогрес у stderr
+findex search index.bin '"event loop" asyncio' --k 5      # rich-таблиця зі снипетами
+findex search index.bin 'sparse matrix' --json | jq -r .title   # JSON lines у stdout
+findex stats index.bin --top 20
+findex -v  search …      # INFO-логи (таймінги, кеш) у stderr
+findex -vv search …      # DEBUG
+```
+
+Очікувані помилки — один рядок у stderr і ненульовий код, без стека викликів:
+
+```txt
+$ findex search nope.bin x          ->  error: index file not found: nope.bin (build it with `findex index`)   [exit 2]
+$ findex search index.bin "(a OR"   ->  error: bad query: query ends where a term was expected               [exit 2]
+```
+
+### Типи
+
+* `pyright` у режимі **strict** (`[tool.pyright] typeCheckingMode = "strict"`): **0 errors**.
+* `Scorer` — `typing.Protocol`; `BM25` і `TfIdf` його задовольняють без наслідування.
+* Генератори: `iter_documents -> Iterator[Document]`, `tokenize -> Iterator[str]`,
+  `build_index(docs: Iterable[Document])` — *приймаємо* найширше (`Iterable`), *повертаємо*
+  найточніше (`Iterator`).
+* `Literal["bm25", "tfidf"]`, `Literal["merge", "set"]` — для назв скорерів і рушіїв; typer
+  сам перетворює `Literal` на варіанти CLI з перевіркою.
+* PEP 695: `def timed[**P, R](fn: Callable[P, R]) -> Callable[P, R]` і
+  `def measure[**P, R](...)` — декоратор зберігає сигнатуру обгорнутої функції для pyright.
+* Жодного `# type: ignore` у `src/` не лишилось: замість них `BinHeader(TypedDict)` + один
+  `cast` для JSON-заголовка, фабрика постінгів `Callable[[int, int, tuple[int, ...]], Posting]`
+  і `windll: Any = getattr(ctypes, "windll")` з коментарем (атрибут існує лише на Windows).
+
+### Тести: 86 (pytest + Hypothesis)
+
+```bash
+uv run pytest                 # усі
+uv run pytest -m "not slow"   # без повільних (так у CI)
+uv run pytest --cov           # з покриттям
+```
+
+| Файл | Що перевіряє |
+|---|---|
+| `conftest.py` | фікстури: мініатюрний корпус на диску (8 файлів, включно з кирилицею) і session-індекс |
+| `test_tokenize.py` | `parametrize` на 17 випадків: регістр, `casefold`, NFC, кирилиця, CJK, апострофи, дефіси, цифри |
+| `test_corpus.py` | директорія, JSONL, JSONL.gz, битий UTF-8 → лог, лінивість, eager == lazy |
+| `test_index.py` | постінги відсортовані й хешовані, позиції, Boolean merge/set, round-trip трьох форматів |
+| `test_query.py` | парсер — **порівняння дерев**, `&`/`|`/`~`, синтаксичні помилки |
+| `test_ranking.py` | dunder-и `Index`, три sanity-check-и лаби 3 як тести, `open_index` при винятку, кеш, снипети |
+| `test_properties.py` | **4 властивості Hypothesis**: `load(save(ix))` == `ix` для всіх форматів; постінги завжди відсортовані, унікальні, `tf` збігається з підрахунком; merge == операції над `set`; `tokenize` ідемпотентний |
+| `test_cli.py` | `typer.testing.CliRunner`: index → search (таблиця і `--json`) → stats, коди виходу, stderr vs stdout, `--version` |
+| `test_real_corpus.py` | `@pytest.mark.slow` (~10 с): ранжування на справжньому корпусі; пропускається без `data/` |
+
+**Покриття: 83 %** (рядки + гілки, `pytest --cov`). Свідомо не покрито:
+
+* `search.py` main, `stats.py` main, `index.py` main (68–73 %) — argparse-команди лаб 1–2
+  (`python -m findex.search`), які лишила для відтворюваності старих вимірювань; їхня логіка
+  (`boolean_search`, `lazy_stats`, `build_index`) покрита, а інтерфейс тепер `findex`;
+* `utils._peak_rss_windows` — гілка лише для Windows (CI на Linux);
+* `__main__.py` (3 рядки, `python -m findex`).
+
+### Пакування й реліз
+
+* `pyproject.toml` (PEP 621): метадані, залежності `typer`, `rich`; dev-група `ruff`, `pyright`,
+  `pytest`, `pytest-cov`, `hypothesis`; `[project.scripts] findex = "findex.cli:app"`.
+* `uv build` → `dist/findex-0.4.0-py3-none-any.whl`. Перевірено в **чистому** оточенні
+  (`include-system-site-packages = false`): `uv tool install dist/findex-0.4.0-py3-none-any.whl`
+  → `findex --version` → `findex 0.4.0`. При встановленні `[project.scripts]` створює файл
+  `bin/findex` (на Windows — `Scripts\findex.exe`): маленький скрипт із shebang на Python
+  оточення, який робить `from findex.cli import app; sys.exit(app())`.
+* Логування: усі діагностичні повідомлення — через `logging` (`log.info("%s took %.2f ms", …)`),
+  налаштовується **один раз** у `cli.main` (`RichHandler` у stderr), рівень з `-v/-vv`.
+  `print` лишився тільки для *результатів* у старих argparse-командах.
+* CI (`.github/workflows/ci.yml`): `uv sync --locked`, `ruff check`, `ruff format --check`,
+  `pyright`, `pytest`. `release.yml`: на тег `v*` збирає wheel, ставить його через
+  `uv tool install`, запускає `findex --help` і прикріплює wheel до GitHub Release.

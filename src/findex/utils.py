@@ -6,6 +6,7 @@ import functools
 import logging
 import time
 from collections.abc import Callable
+from typing import Any
 
 log = logging.getLogger("findex.timing")
 
@@ -66,7 +67,8 @@ def _peak_rss_windows() -> int | None:
 
         counters = Counters()
         counters.cb = ctypes.sizeof(Counters)
-        windll = ctypes.windll  # type: ignore[attr-defined]
+        # ctypes.windll exists only on Windows; typeshed hides it on Linux, so go through Any
+        windll: Any = getattr(ctypes, "windll")  # noqa: B009
         handle = windll.kernel32.GetCurrentProcess()
         if not windll.psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
             return None

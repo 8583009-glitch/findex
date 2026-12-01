@@ -28,10 +28,10 @@ import pickle
 import struct
 import sys
 from array import array
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, TypedDict, cast
 
 from findex.index import ArrayIndex, InvertedIndex
 from findex.models import DocMeta, Posting
@@ -42,8 +42,17 @@ log = logging.getLogger(__name__)
 MAGIC = b"FIDX1\n"
 
 
+class BinHeader(TypedDict):
+    """Shape of the JSON header of a ``.bin`` index (json.loads returns Any; we cast once)."""
+
+    positions: bool
+    terms: list[str]
+    doc_meta: list[tuple[int, str, str]]
+    doc_lengths: list[tuple[int, int]]
+
+
 @contextmanager
-def no_gc() -> Iterator[None]:
+def no_gc() -> Generator[None]:
     """Pause the cyclic GC while we allocate ~650k objects that we know are not garbage.
 
     Without it every 2000 allocations trigger a young-generation collection that re-scans
@@ -122,7 +131,7 @@ def _write_block(f: BinaryIO, arr: array[int]) -> None:
 
 def _read_block(f: BinaryIO, typecode: str) -> array[int]:
     (n,) = struct.unpack("<Q", f.read(8))
-    arr = array(typecode)
+    arr: array[int] = array(typecode)
     arr.frombytes(f.read(n * arr.itemsize))
     if sys.byteorder == "big":
         arr.byteswap()
@@ -162,12 +171,12 @@ def save_bin(index: InvertedIndex, path: Path) -> None:
             _write_block(f, positions)
 
 
-def _read_bin(path: Path) -> tuple[dict[str, object], list[array[int]]]:
+def _read_bin(path: Path) -> tuple[BinHeader, list[array[int]]]:
     with path.open("rb") as f:
         if f.read(len(MAGIC)) != MAGIC:
             raise ValueError(f"{path}: not a findex binary index")
         (hlen,) = struct.unpack("<Q", f.read(8))
-        header = json.loads(f.read(hlen))
+        header = cast(BinHeader, json.loads(f.read(hlen)))
         blocks = [_read_block(f, tc) for tc in ("Q", "I", "I")]
         if header["positions"]:
             blocks += [_read_block(f, "Q"), _read_block(f, "I")]
@@ -180,7 +189,7 @@ def load_bin(path: Path) -> InvertedIndex:
     has_pos = bool(header["positions"])
     pos_offsets, pos = (blocks[3], blocks[4]) if has_pos else (array("Q"), array("I"))
     postings: dict[str, list[Posting]] = {}
-    terms: list[str] = header["terms"]  # type: ignore[assignment]
+    terms = header["terms"]
     for t, term in enumerate(terms):
         lo, hi = term_offsets[t], term_offsets[t + 1]
         if has_pos:
@@ -192,8 +201,8 @@ def load_bin(path: Path) -> InvertedIndex:
             postings[term] = [Posting(doc_ids[i], tfs[i]) for i in range(lo, hi)]
     return InvertedIndex(
         postings=postings,
-        doc_lengths={d: n for d, n in header["doc_lengths"]},  # type: ignore[attr-defined]
-        doc_meta={m[0]: DocMeta(*m) for m in header["doc_meta"]},  # type: ignore[attr-defined]
+        doc_lengths=dict(header["doc_lengths"]),
+        doc_meta={m[0]: DocMeta(*m) for m in header["doc_meta"]},
         positions=has_pos,
     )
 
@@ -202,15 +211,15 @@ def load_bin_arrays(path: Path) -> ArrayIndex:
     """Load the binary index *without* creating Posting objects (Lab 2 memory study)."""
     header, blocks = _read_bin(path)
     term_offsets, doc_ids, tfs = blocks[:3]
-    terms: list[str] = header["terms"]  # type: ignore[assignment]
+    terms = header["terms"]
     postings: dict[str, tuple[array[int], array[int]]] = {}
     for t, term in enumerate(terms):
         lo, hi = term_offsets[t], term_offsets[t + 1]
         postings[term] = (doc_ids[lo:hi], tfs[lo:hi])
     return ArrayIndex(
         postings=postings,
-        doc_lengths={d: n for d, n in header["doc_lengths"]},  # type: ignore[attr-defined]
-        doc_meta={m[0]: DocMeta(*m) for m in header["doc_meta"]},  # type: ignore[attr-defined]
+        doc_lengths=dict(header["doc_lengths"]),
+        doc_meta={m[0]: DocMeta(*m) for m in header["doc_meta"]},
     )
 
 
@@ -235,7 +244,7 @@ def load(path: Path) -> InvertedIndex:
 
 
 @contextmanager
-def open_index(path: Path) -> Iterator[InvertedIndex]:
+def open_index(path: Path) -> Generator[InvertedIndex]:
     """``with open_index("index.bin") as ix: ...``
 
     Code before ``yield`` = ``__enter__`` (load), code in ``finally`` = ``__exit__``: it runs

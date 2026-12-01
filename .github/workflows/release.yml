@@ -1,0 +1,25 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: uv build
+      - name: Smoke test the wheel in a clean tool environment
+        run: |
+          uv tool install dist/*.whl
+          findex --help
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*

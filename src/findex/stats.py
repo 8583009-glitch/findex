@@ -17,6 +17,7 @@ import argparse
 import time
 import tracemalloc
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -54,10 +55,11 @@ def eager_stats(root: Path, limit: int | None = None, top: int = 50) -> CorpusSt
     return CorpusStats(len(docs), len(all_tokens), len(counts), counts.most_common(top))
 
 
-def measure(fn, *args):  # type: ignore[no-untyped-def]
+def measure[**P, R](fn: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> tuple[R, float, int]:
+    """Run ``fn`` once under tracemalloc -> (result, elapsed seconds, peak bytes)."""
     tracemalloc.start()
     t0 = time.perf_counter()
-    result = fn(*args)
+    result = fn(*args, **kwargs)
     elapsed = time.perf_counter() - t0
     _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
@@ -65,7 +67,7 @@ def measure(fn, *args):  # type: ignore[no-untyped-def]
 
 
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(prog="python -m findex.stats", description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(prog="python -m findex.stats", description="Corpus statistics")
     ap.add_argument("root", type=Path)
     ap.add_argument("--limit", type=int, default=None, help="only the first N documents")
     ap.add_argument("--eager", action="store_true", help="run the list-based version instead")

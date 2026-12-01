@@ -18,14 +18,14 @@ import logging
 import time
 from array import array
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import islice
 from pathlib import Path
 
 from findex.corpus import Document, iter_documents
-from findex.models import DocMeta, PlainPosting, Posting
+from findex.models import DocMeta, Posting
 from findex.tokenize import tokenize
 from findex.utils import fmt_mib, peak_rss_bytes, timed
 
@@ -126,14 +126,20 @@ def _doc_terms(doc: Document, positions: bool) -> dict[str, list[int]] | Counter
     return Counter(tokenize(doc.text))
 
 
+PostingFactory = Callable[[int, int, tuple[int, ...]], Posting]
+
+
 @timed
 def build_index(
     docs: Iterable[Document],
     *,
     positions: bool = False,
-    posting_cls: type[Posting] | type[PlainPosting] = Posting,
+    posting_factory: PostingFactory = Posting,
 ) -> Index:
-    """Single streaming pass -> ``Index`` with ``list[Posting]`` postings."""
+    """Single streaming pass -> ``Index`` with ``list[Posting]`` postings.
+
+    ``posting_factory`` exists for the Lab 2 memory study (``PlainPosting``).
+    """
     postings: defaultdict[str, list[Posting]] = defaultdict(list)
     index = Index(positions=positions)
     for doc in docs:
@@ -142,10 +148,10 @@ def build_index(
         for term, value in terms.items():
             if isinstance(value, list):
                 tf = len(value)
-                postings[term].append(posting_cls(doc.doc_id, tf, tuple(value)))  # type: ignore[arg-type]
+                postings[term].append(posting_factory(doc.doc_id, tf, tuple(value)))
             else:
                 tf = value
-                postings[term].append(posting_cls(doc.doc_id, tf))  # type: ignore[arg-type]
+                postings[term].append(posting_factory(doc.doc_id, tf, ()))
             length += tf
         index.doc_lengths[doc.doc_id] = length
         index.doc_meta[doc.doc_id] = DocMeta(doc.doc_id, doc.path, doc.title)
@@ -157,9 +163,11 @@ def build_index(
 class ArrayIndex:
     """Memory-study variant (Lab 2): no Posting objects at all, two ``array('I')`` per term."""
 
-    postings: dict[str, tuple[array[int], array[int]]] = field(default_factory=dict)
-    doc_lengths: dict[int, int] = field(default_factory=dict)
-    doc_meta: dict[int, DocMeta] = field(default_factory=dict)
+    postings: dict[str, tuple[array[int], array[int]]] = field(
+        default_factory=dict[str, tuple[array[int], array[int]]]
+    )
+    doc_lengths: dict[int, int] = field(default_factory=dict[int, int])
+    doc_meta: dict[int, DocMeta] = field(default_factory=dict[int, DocMeta])
 
 
 def build_array_index(docs: Iterable[Document]) -> ArrayIndex:
