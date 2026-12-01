@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}findex{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">find<span>ex</span></a>
+    <form class="search" action="/" method="get" role="search">
+      <input type="search" name="q" value="{{ q }}" placeholder='e.g. "event loop" asyncio NOT deprecated'
+             aria-label="Search query" autofocus>
+      <select name="scorer" aria-label="Ranking">
+        <option value="bm25" {% if scorer == 'bm25' %}selected{% endif %}>BM25</option>
+        <option value="tfidf" {% if scorer == 'tfidf' %}selected{% endif %}>TF-IDF</option>
+      </select>
+      <button type="submit">Search</button>
+    </form>
+  </header>
+  <main>{% block content %}{% endblock %}</main>
+  <footer>findex {{ version }} · full-text search over Python API docs ·
+    <a href="/docs">API</a> · <a href="/stats">stats</a> · <a href="/health">health</a></footer>
+</body>
+</html>

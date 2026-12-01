@@ -185,3 +185,11 @@ def make_snippet(text: str, terms: set[str], radius: int = 80) -> Snippet:
     if hi < len(text):
         out += "…"
     return Snippet(out, tuple(spans))
+
+
+def highlight_all(text: str, terms: set[str]) -> Snippet:
+    """The whole text (whitespace kept) with every occurrence of ``terms`` marked."""
+    spans = tuple(
+        (m.start(), m.end()) for m in WORD_RE.finditer(text) if normalize(m.group()) in terms
+    )
+    return Snippet(text, spans)

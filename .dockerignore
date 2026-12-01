@@ -1,0 +1,15 @@
+.git
+.venv
+data
+dist
+build
+**/__pycache__
+.pytest_cache
+.ruff_cache
+.hypothesis
+.benchmarks
+*.bin
+*.pkl
+crawl.log
+bench/results
+docs

@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/8583009-glitch/findex/actions/workflows/ci.yml/badge.svg)](https://github.com/8583009-glitch/findex/actions/workflows/ci.yml)
 
+**Публічна адреса:** `https://findex-8583009-glitch.onrender.com` ← *заповнити після деплою на Render (див. «Лаба 7 → Деплой»)*
+
 Навчальний проєкт курсу «Python — Build a Search Engine». Автор: **Ніка Воронова**.
 
 Кожна лабораторна додає одну особливість мови та один крок проєкту; стан після кожної лаби
@@ -46,6 +48,8 @@ src/findex/
   cli.py         typer-застосунок `findex index|search|stats`    (лаба 4)
   parallel.py    build_partial / merge, serial|threads|processes (лаба 5)
   crawler/       fetch.py, robots.py, crawl.py — asyncio-краулер (лаба 6)
+  web/           FastAPI: app.py, settings.py, schemas.py, templates/, static/ (лаба 7)
+Dockerfile, render.yaml   контейнер і деплой (лаба 7)
 scripts/mirror_site.py    локальне HTML-дзеркало корпусу для краулера (лаба 6)
 docs/GIL.md               сторінка про GIL, Амдала і free-threading (лаба 5)
 .github/workflows/ci.yml  ruff + pyright strict + pytest на push/PR
@@ -619,6 +623,7 @@ findex search crawl.bin 'centrality'
 
 ```txt
 12:44:14,351 INFO    retry 1/3 for http://127.0.0.1:8766/mod/networkx.algorithms.assortativity.pairs.html in 1.00s (HTTP 429)
+12:44:15,452 INFO    200      3571 B    1227 ms attempts=2 http://127.0.0.1:8766/mod/networkx.algorithms.assortativity.pairs.html
 ```
 
 Петля редиректів не повторюється — це не тимчасовий збій:
@@ -626,3 +631,115 @@ findex search crawl.bin 'centrality'
 ```txt
 12:44:14,429 INFO    redirect loop (too many redirects)    0 B   641 ms attempts=1 http://127.0.0.1:8766/loop/a
 ```
+
+---
+
+## Лаба 7 — пошук у вебі: FastAPI, Pydantic і публічна адреса
+
+```bash
+findex index data/pydocs --out index.bin --positions
+INDEX_PATH=index.bin findex serve --port 8000            # http://127.0.0.1:8000/
+findex serve --index index.bin --workers 4               # кілька процесів uvicorn
+```
+
+![Сторінка пошуку](docs/ui_search.png)
+
+### API (`src/findex/web/app.py`, OpenAPI-документація — `/docs`)
+
+| Маршрут | Що повертає | Помилки |
+|---|---|---|
+| `GET /search?q=&k=10&scorer=bm25&page=1` | `SearchResponse{query, scorer, total, page, k, pages, took_ms, results:[{doc_id, title, score, snippet, highlights}]}` | 422: порожній `q`, `k` поза 1…50, `page` поза 1…100, невідомий `scorer`, синтаксична помилка запиту |
+| `GET /docs/{doc_id}` | `DocumentResponse{doc_id, title, path, url, length, text}` | 404 `{"detail": "document 999 not found"}` |
+| `GET /stats` | версія, розмір файлу, документи, терми, постінги, середня довжина, uptime | 503 без індексу |
+| `GET /health` | `{"status": "ok", "documents": 3064}` | **503** `{"status": "unavailable", …}`, якщо індекс не завантажився |
+| `GET /`, `GET /doc/{id}` | HTML (Jinja2): поле пошуку, вибір BM25/TF-IDF, снипети з `<mark>`, бали, сторінки результатів, перегляд документа з підсвіткою | |
+
+* **`lifespan`** завантажує індекс **один раз на процес** з `Settings.index_path`; якщо файл не
+  читається — сервіс усе одно стартує, а `/health` відповідає 503 (платформа не пустить на
+  нього трафік). `get_index`/`get_settings` — залежності `Depends`.
+* **Конфіг лише з оточення**: `pydantic-settings` (`INDEX_PATH`, `LOG_LEVEL`, `MAX_K`, `.env`
+  для локальної розробки, приклад — `.env.example`). У коді немає шляхів і секретів.
+* **Pydantic лише на межі** (`web/schemas.py`): вхідні параметри валідуються `Query(ge=…, le=…)`,
+  відповіді — `response_model`. Усередині лишаються dataclass-и лаб 2–3 (`Posting`, `DocMeta`,
+  `SearchResult`) — вони швидші й не потребують валідації даних, які ми ж і створили.
+* **Помилки — JSON з `detail`**. Неочікуваний виняток middleware пише в лог разом із
+  **request id** (`X-Request-ID`, генерується або береться з заголовка) і повертає
+  `{"detail": "internal server error", "request_id": "…"}` зі статусом 500, без стека назовні.
+  (Це спрацювало «вживу»: перша версія `/search` падала через `from __future__ import annotations`
+  — FastAPI не міг розв'язати рядкову анотацію з `le=max_k`; у лозі був стек із request id, а
+  клієнт отримав чистий 500.)
+* Текст документів у HTML завжди екранується (`markupsafe.escape`), `<mark>` додається лише
+  навколо екранованих шматків — корпус не може вставити свій HTML/JS на сторінку (є тест).
+* `findex serve [--port 8000] [--workers N] [--index …]` обгортає `uvicorn.run(...,
+  factory=True)`; `INDEX_PATH` передається через оточення, щоб його побачили всі воркери.
+
+### Тести (`tests/test_web.py`, 16 шт.)
+
+`TestClient` + `app.dependency_overrides[get_index] = lambda: fixture_index` — справжній файл
+індексу не потрібен: успішний пошук і підсвітка, пагінація без перетину сторінок, 7 випадків
+**422**, **404** документа, `/stats`, **`/health` → 503** без індексу і 200 з ним, HTML-сторінки,
+`/docs`, статичний CSS, екранування, чистий **500** з `request_id` на штучному винятку.
+
+### `def` чи `async def` для `/search` (`bench/lab07_sync_async.py`)
+
+Один воркер uvicorn, 20 одночасних **унікальних** важких запитів (`the OR of OR a OR uniqN` —
+кеш не допомагає), а паралельно «зонд» кожні 20 мс питає `/health`. Медіана з 3 серій:
+
+| Route | 20 requests wall (s) | search p50 / max (ms) | /health during burst p50 / max (ms) |
+|---|---|---|---|
+| `async def` | 6.82 | 6818 / 7073 | 2 / 7063 (n=18) |
+| `def` | 7.66 | 7499 / 7860 | 418 / 1272 (n=50) |
+
+Пошук — це ~340 мс чистого CPU на запит. У варіанті **`async def`** функція виконується
+прямо в циклі подій і не має жодного `await`: поки рахуються 20 пошуків (~6.8 с), цикл не
+обробляє *нічого* — `/health` чекав до **7 с** (за всю серію встиг лише 18 разів), а всі
+відповіді вийшли майже одночасно в кінці. У варіанті **`def`** FastAPI запускає функцію в
+пулі потоків (anyio, 40 потоків), цикл подій вільний: `/health` відповідає (медіана 418 мс,
+бо потоки ділять GIL з циклом, максимум 1.3 с, 50 відповідей). Пропускна здатність майже
+однакова — CPU-робота під GIL не паралелиться (лаба 5), — але сервіс **живий**: health-check
+платформи не вбиває його під навантаженням. **У коді лишився `def`**; `async def`-варіант
+вмикається лише змінною `ASYNC_SEARCH=true` для цього експерименту.
+
+### Навантаження: `oha` (`bench/lab07_load.py`)
+
+1 200 різних URL (20 × 20 пар слів × 3 сторінки, більше за 256 записів `lru_cache`),
+50 з'єднань, 20 с на рядок; та сама машина (2 vCPU), `oha` працює на тих самих ядрах.
+
+| Target | Route | Concurrency | RPS | p50 (ms) | p95 | p99 | status codes |
+|---|---|---|---|---|---|---|---|
+| local, 1 worker, `async def` | `/search` | 50 | 56.0 | 890 | 1196 | 1416 | {'200': 1071} |
+| local, 1 worker, `def` | `/search` | 50 | 53.7 | 961 | 1225 | 1367 | {'200': 1024} |
+| local, 2 workers, `def` | `/search` | 50 | 54.8 | 959 | 1271 | 1378 | {'200': 1046} |
+| local, 4 workers, `def` | `/search` | 50 | 106.7 | 473 | 888 | 1102 | {'200': 2084} |
+| deployed (Render free) | `/search` | 20 | *заповнити:* `python bench/lab07_load.py --remote https://…` | | | | |
+
+**Як рядки пов'язані з лабами 5–6.** *1 воркер, `async def`* трохи швидший за `def` у
+пропускній здатності (немає передачі в пул потоків), але, як показано вище, блокує цикл: це
+урок лаби 6 — CPU в корутині зупиняє всі інші з'єднання. *1 воркер, `def`*: потоки
+рятують цикл, але не дають другого ядра — GIL (лаба 5): ~54 RPS, p50 ≈ 1 с, бо 50 з'єднань
+стоять у черзі до одного інтерпретатора. *4 воркери* — це процеси (лаба 5): кожен зі своїм
+GIL, тож RPS подвоївся (106.7) і p50/p99 впали вдвічі: з'єднання розподілилися між
+процесами, а два ядра нарешті зайняті Python-кодом обидва (більше ніж 2× на 2 vCPU не буде).
+Рядок *2 воркери* не дав приросту: keep-alive-з'єднання «прилипають» до процесу, який їх
+прийняв, і на старті майже всі 50 з'єднань забрав один воркер — цей ефект розподілу
+з'єднань добре видно лише при малій кількості процесів. Різниця p99 між 1 і 4 воркерами
+(1.37 с → 1.10 с) — це довжина черги до одного GIL проти кількох.
+
+### Docker і деплой
+
+* `Dockerfile` — **двоетапний**: етап `builder` на образі `ghcr.io/astral-sh/uv` робить
+  `uv sync --locked --no-dev` (спершу лише залежності — окремий кешований шар), генерує
+  корпус документації (stdlib + встановлені пакети) і будує індекс; етап `runtime` на
+  `python:3.13-slim` копіює лише `.venv`, корпус і `index.bin`, процес працює від
+  користувача **`findex` (uid 10001), не root**, є `HEALTHCHECK` на `/health`.
+  Перевірка образу локально: `docker build -t findex . && docker run -e INDEX_PATH=/app/index.bin -p 8000:8000 findex`.
+* **Render**: `render.yaml` (Blueprint) — `runtime: docker`, `healthCheckPath: /health`,
+  змінні оточення `INDEX_PATH`, `LOG_LEVEL`, `WEB_CONCURRENCY`; порт береться з `$PORT`
+  платформи. Логи uvicorn і `findex.web` видно в панелі Render → Logs.
+
+> ⚠️ Чесно про те, що зроблено поза цим середовищем. У пісочниці, де я збирала проєкт, немає
+> Docker-демона й доступу до Render, тому образ **не зібраний** і сервіс **не розгорнутий**
+> — кроки зібрання корпусу й індексу з Dockerfile перевірені окремо (866 документів, 5 МБ
+> індекс). Щоб закрити лабу: `uv lock` → закомітити `uv.lock` → `docker build` локально →
+> Render → New → Blueprint → цей репозиторій → вписати адресу нагору README і додати рядок
+> `deployed` у таблицю (`python bench/lab07_load.py --remote https://…`).

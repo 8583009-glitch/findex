@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}{{ meta.title }} — findex{% endblock %}
+{% block content %}
+  <p class="meta"><a href="/?q={{ q | urlencode }}">← back to results</a> · doc {{ meta.doc_id }} ·
+     {{ "{:,}".format(length) }} tokens{% if url %} · <a href="{{ url }}">original page</a>{% endif %}</p>
+  <h1 class="doctitle">{{ meta.title }}</h1>
+  <pre class="doc">{{ text }}</pre>
+{% endblock %}

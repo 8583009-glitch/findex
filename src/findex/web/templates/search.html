@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}{% if q %}{{ q }} — {% endif %}findex{% endblock %}
+{% block content %}
+{% if error %}
+  <p class="error">{{ error }}</p>
+{% elif resp %}
+  <p class="meta">{{ "{:,}".format(resp.total) }} matching documents · page {{ resp.page }} of {{ resp.pages }}
+     · {{ resp.took_ms }} ms · {{ resp.scorer | upper }}</p>
+  {% if not rows %}<p class="empty">Nothing found. Try fewer words or <code>OR</code>.</p>{% endif %}
+  <ol class="results" start="{{ (resp.page - 1) * resp.k + 1 }}">
+  {% for hit, snippet in rows %}
+    <li>
+      <a class="title" href="/doc/{{ hit.doc_id }}?q={{ q | urlencode }}">{{ hit.title }}</a>
+      <span class="score" title="relevance score">{{ "%.2f" | format(hit.score) }}</span>
+      <p class="snippet">{{ snippet }}</p>
+    </li>
+  {% endfor %}
+  </ol>
+  <nav class="pages" aria-label="Pages">
+    {% if resp.page > 1 %}<a href="/?q={{ q | urlencode }}&scorer={{ scorer }}&page={{ resp.page - 1 }}">← previous</a>{% endif %}
+    {% for p in range([1, resp.page - 3] | max, ([resp.pages, resp.page + 3] | min) + 1) %}
+      {% if p == resp.page %}<strong>{{ p }}</strong>{% else %}<a href="/?q={{ q | urlencode }}&scorer={{ scorer }}&page={{ p }}">{{ p }}</a>{% endif %}
+    {% endfor %}
+    {% if resp.page < resp.pages %}<a href="/?q={{ q | urlencode }}&scorer={{ scorer }}&page={{ resp.page + 1 }}">next →</a>{% endif %}
+  </nav>
+{% else %}
+  <section class="hello">
+    <h1>Search the Python API documentation</h1>
+    <p>3 000+ modules of the standard library, numpy, scipy, pandas, scikit-learn, networkx and friends.</p>
+    <p>Try: <a href="/?q=read+csv+file">read csv file</a> · <a href="/?q=%22event+loop%22+asyncio">"event loop" asyncio</a>
+       · <a href="/?q=sparse+matrix">sparse matrix</a> · <a href="/?q=(dijkstra+OR+bellman)+NOT+scipy">(dijkstra OR bellman) NOT scipy</a></p>
+    <p class="hint">Words are ANDed. Use <code>OR</code>, <code>NOT</code>, parentheses and "quoted phrases".</p>
+  </section>
+{% endif %}
+{% endblock %}

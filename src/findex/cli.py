@@ -327,6 +327,37 @@ def crawl_cmd(
     )
 
 
+@app.command("serve")
+def serve_cmd(
+    index_path: Annotated[
+        Path | None, typer.Option("--index", help="index file [env: INDEX_PATH]")
+    ] = None,
+    host: Annotated[str, typer.Option(help="interface to bind; 0.0.0.0 in containers")] = (
+        "127.0.0.1"
+    ),
+    port: Annotated[int, typer.Option(min=1, max=65535, envvar="PORT")] = 8000,
+    workers: Annotated[int, typer.Option(min=1, help="uvicorn worker processes")] = 1,
+) -> None:
+    """Run the HTTP API and web UI (uvicorn)."""
+    import os
+
+    import uvicorn
+
+    if index_path is not None:
+        # through the environment, so every uvicorn worker process gets the same settings
+        os.environ["INDEX_PATH"] = str(index_path)
+    level = logging.getLevelName(logging.getLogger().getEffectiveLevel()).lower()
+    uvicorn.run(
+        "findex.web.app:create_app",
+        factory=True,
+        host=host,
+        port=port,
+        workers=workers,
+        log_level="info" if level == "warning" else level,
+        proxy_headers=True,
+    )
+
+
 @app.command("stats")
 def stats_cmd(
     index_path: Annotated[Path, typer.Argument(metavar="INDEX", help="saved index file")],

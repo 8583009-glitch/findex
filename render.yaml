@@ -1,0 +1,16 @@
+# Render Blueprint: New -> Blueprint -> pick this repo. Config comes only from env vars.
+services:
+  - type: web
+    name: findex
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: INDEX_PATH
+        value: /app/index.bin
+      - key: LOG_LEVEL
+        value: info
+      - key: WEB_CONCURRENCY
+        value: "1"
