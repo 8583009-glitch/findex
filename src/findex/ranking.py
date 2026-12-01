@@ -19,9 +19,9 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import lru_cache
-from pathlib import Path
 from typing import Literal, Protocol
 
+from findex.corpus import read_document_text as read_document_text
 from findex.index import Index
 from findex.models import Posting
 from findex.query import parse
@@ -185,20 +185,3 @@ def make_snippet(text: str, terms: set[str], radius: int = 80) -> Snippet:
     if hi < len(text):
         out += "…"
     return Snippet(out, tuple(spans))
-
-
-def read_document_text(path: str) -> str:
-    """Re-read a document's text for snippets (the index does not store texts)."""
-    if "#" in path and path.split("#", 1)[0].endswith((".jsonl", ".jsonl.gz")):
-        import gzip
-        import json
-
-        file, line = path.rsplit("#", 1)
-        opener = gzip.open if file.endswith(".gz") else open
-        with opener(file, "rt", encoding="utf-8") as f:
-            for i, raw in enumerate(f, 1):
-                if i == int(line):
-                    obj = json.loads(raw)
-                    return f"{obj.get('title', '')}\n\n{obj.get('text', '')}"
-        return ""
-    return Path(path).read_text(encoding="utf-8", errors="replace")

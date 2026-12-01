@@ -39,7 +39,11 @@ def test_jsonl(tmp_path: Path, gz: bool) -> None:
         path.write_text(raw, encoding="utf-8")
     docs = list(iter_documents(path))
     assert [d.title for d in docs] == ["T1", "T2"]
-    assert docs[1].path == "u2"
+    assert docs[1].path.endswith("#2")
+    from findex.corpus import read_document_text, read_document_url
+
+    assert read_document_text(docs[1].path) == "T2\n\nworld"
+    assert read_document_url(docs[1].path) == "u2"
 
 
 def test_bad_utf8_is_logged_not_fatal(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

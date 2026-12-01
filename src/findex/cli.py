@@ -11,6 +11,7 @@ Logging is configured exactly once, here, in the root callback.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -22,6 +23,7 @@ from typing import Annotated, Literal, NoReturn
 
 import typer
 from rich.console import Console
+from rich.live import Live
 from rich.logging import RichHandler
 from rich.markup import escape
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
@@ -29,6 +31,7 @@ from rich.table import Table
 
 from findex import __version__
 from findex.corpus import Document, iter_documents, list_paths
+from findex.crawler import CrawlStats, FetchResult, canonicalize, crawl
 from findex.index import Index, build_index
 from findex.parallel import ExecutorName, build_parallel, default_workers
 from findex.query import QuerySyntaxError, parse
@@ -57,11 +60,13 @@ def fail(message: str, code: int = 1) -> NoReturn:
 
 def configure_logging(verbosity: int) -> None:
     level = {0: logging.WARNING, 1: logging.INFO}.get(verbosity, logging.DEBUG)
+    console = RichHandler(console=err, show_path=False, rich_tracebacks=False)
+    console.setLevel(level)  # extra handlers (crawl.log) may want more than the console shows
     logging.basicConfig(
         level=level,
         format="%(name)s: %(message)s",
         datefmt="%H:%M:%S",
-        handlers=[RichHandler(console=err, show_path=False, rich_tracebacks=False)],
+        handlers=[console],
         force=True,
     )
 
@@ -197,6 +202,129 @@ def search_cmd(
         styled = escape(snip).replace("\0", "[bold yellow]").replace("\1", "[/]")
         table.add_row(str(rank), f"{score:.2f}", escape(title), styled)
     out.print(table)
+
+
+def _crawl_panel(stats: CrawlStats, max_pages: int) -> Table:
+    t = Table(title="findex crawl", show_header=False, min_width=48)
+    t.add_column(style="bold")
+    t.add_column(justify="right")
+    t.add_row("pages", f"{stats.pages:,} / {max_pages:,}")
+    t.add_row("pages/s", f"{stats.pages_per_s:.1f}")
+    t.add_row("in flight", str(stats.in_flight))
+    t.add_row("errors", str(stats.errors))
+    t.add_row("queue depth", f"{stats.queued:,}")
+    t.add_row("skipped (robots.txt)", str(stats.skipped_robots))
+    t.add_row("downloaded", f"{stats.bytes / 2**20:.1f} MiB")
+    for line in stats.log:
+        t.add_row("", escape(line))
+    return t
+
+
+async def _run_crawl(
+    seed: str,
+    out_path: Path,
+    log_path: Path,
+    *,
+    max_pages: int,
+    concurrency: int,
+    per_host: int,
+    delay: float,
+    timeout: float,
+    allowed: list[str],
+    live: bool,
+) -> CrawlStats:
+    stats = CrawlStats()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    # crawl.log: every final status line + every retry/robots message of the crawler loggers
+    file_handler = logging.FileHandler(log_path, mode="w", encoding="utf-8")
+    file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s"))
+    crawler_log = logging.getLogger("findex.crawler")
+    crawler_log.addHandler(file_handler)
+    old_level = crawler_log.level
+    crawler_log.setLevel(logging.INFO)
+    status_log = logging.getLogger("findex.crawler.status")
+
+    def on_result(r: FetchResult) -> None:
+        status = r.error or str(r.status)
+        status_log.info(
+            "%-34s %8d B %7.0f ms attempts=%d %s",
+            status,
+            r.n_bytes,
+            r.elapsed * 1000,
+            r.attempts,
+            r.url,
+        )
+        if not r.ok and r.error != "robots.txt":
+            stats.log.append(f"{status}: {r.url}")
+
+    with (
+        out_path.open("w", encoding="utf-8") as out_f,
+        Live(_crawl_panel(stats, max_pages), console=err, refresh_per_second=4) as view,
+    ):
+        async for page in crawl(
+            [seed],
+            max_pages=max_pages,
+            concurrency=concurrency,
+            per_host=per_host,
+            allowed_domains=allowed or None,
+            min_delay=delay,
+            timeout=timeout,
+            stats=stats,
+            on_result=on_result,
+        ):
+            # one JSON line per page, written as it arrives: nothing is buffered in memory
+            out_f.write(json.dumps(page.as_json(), ensure_ascii=False) + "\n")
+            if live:
+                view.update(_crawl_panel(stats, max_pages))
+        view.update(_crawl_panel(stats, max_pages))
+    crawler_log.removeHandler(file_handler)
+    crawler_log.setLevel(old_level)
+    file_handler.close()
+    return stats
+
+
+@app.command("crawl")
+def crawl_cmd(
+    seed: Annotated[str, typer.Argument(help="start URL (only sites you may crawl!)")],
+    out_path: Annotated[Path, typer.Option("--out", "-o", help="JSON lines")] = Path(
+        "data/crawl.jsonl"
+    ),
+    max_pages: Annotated[int, typer.Option(min=1, help="page budget")] = 500,
+    concurrency: Annotated[int, typer.Option(min=1, max=200, help="requests in flight")] = 10,
+    per_host: Annotated[int, typer.Option(min=1, help="requests in flight per host")] = 2,
+    delay: Annotated[float, typer.Option(min=0, help="min seconds between requests/host")] = 0.0,
+    timeout: Annotated[float, typer.Option(min=0.1, help="seconds per attempt")] = 10.0,
+    allow: Annotated[
+        list[str] | None, typer.Option(help="allowed domain (repeatable) [default: seed host]")
+    ] = None,
+    log_path: Annotated[Path, typer.Option("--log", help="per-URL status log")] = Path("crawl.log"),
+    debug: Annotated[bool, typer.Option(help="asyncio debug mode: report blocking calls")] = False,
+) -> None:
+    """Crawl a site politely into JSON lines that `findex index` can read."""
+    if canonicalize(seed) is None:
+        fail(f"not an http(s) URL: {seed}", 2)
+    t0 = time.perf_counter()
+    stats = asyncio.run(
+        _run_crawl(
+            seed,
+            out_path,
+            log_path,
+            max_pages=max_pages,
+            concurrency=concurrency,
+            per_host=per_host,
+            delay=delay,
+            timeout=timeout,
+            allowed=allow or [],
+            live=err.is_terminal,
+        ),
+        debug=debug,
+    )
+    wall = time.perf_counter() - t0
+    out.print(
+        f"crawled [bold]{stats.pages}[/] pages in {wall:.2f} s ({stats.pages / wall:.1f} pages/s),"
+        f" {stats.errors} errors, {stats.skipped_robots} skipped by robots.txt"
+        f" -> {out_path}; log: {log_path}; peak RSS {fmt_mib(peak_rss_bytes())}"
+    )
 
 
 @app.command("stats")

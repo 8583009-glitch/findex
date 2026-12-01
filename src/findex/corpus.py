@@ -67,7 +67,9 @@ def _iter_jsonl(path: Path, start_id: int) -> Iterator[Document]:
             title = obj.get("title")
             if title and not text.startswith(title):
                 text = f"{title}\n\n{text}"
-            yield Document(doc_id, obj.get("url") or f"{path}#{lineno}", text)
+            # path = "<file>#<line>" so the text can be re-read for snippets; the page URL
+            # (crawled corpora) stays in the JSON line and is shown by the web UI
+            yield Document(doc_id, f"{path}#{lineno}", text)
             doc_id += 1
 
 
@@ -81,3 +83,43 @@ def iter_documents(root: Path) -> Iterator[Document]:
         return
     for doc_id, path in enumerate(list_paths(root)):
         yield Document(doc_id, str(path), read_text(path))
+
+
+def read_document_text(path: str) -> str:
+    """Re-read a document's text by its ``DocMeta.path`` (the index does not store texts).
+
+    ``"<file>.jsonl#<line>"`` reads that line of a JSON-lines corpus; anything else is a file.
+    A vanished file is logged and gives ``""`` — a missing snippet must not break a search.
+    """
+    file, _, line = path.rpartition("#")
+    try:
+        if file.endswith(JSONL_SUFFIXES) and line.isdigit():
+            opener = gzip.open if file.endswith(".gz") else open
+            with opener(file, "rt", encoding="utf-8", errors="replace") as f:
+                for lineno, raw in enumerate(f, 1):
+                    if lineno == int(line):
+                        obj = json.loads(raw)
+                        title, text = obj.get("title", ""), obj.get("text", "")
+                        return text if not title or text.startswith(title) else f"{title}\n\n{text}"
+            return ""
+        return read_text(Path(path))
+    except OSError as exc:
+        log.warning("cannot re-read %s: %s", path, exc)
+        return ""
+
+
+def read_document_url(path: str) -> str | None:
+    """The original URL of a crawled document (JSON-lines corpora), else ``None``."""
+    file, _, line = path.rpartition("#")
+    if not (file.endswith(JSONL_SUFFIXES) and line.isdigit()):
+        return None
+    opener = gzip.open if file.endswith(".gz") else open
+    try:
+        with opener(file, "rt", encoding="utf-8", errors="replace") as f:
+            for lineno, raw in enumerate(f, 1):
+                if lineno == int(line):
+                    url = json.loads(raw).get("url")
+                    return url if isinstance(url, str) else None
+    except OSError:
+        return None
+    return None
