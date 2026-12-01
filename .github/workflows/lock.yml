@@ -1,0 +1,28 @@
+name: Lock
+
+# Generates uv.lock on GitHub (the project was written offline, where `uv lock` cannot reach
+# PyPI) and commits it, so `uv sync --locked` and the Docker build use pinned versions.
+on:
+  push:
+    branches: [main]
+    paths: [pyproject.toml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+      - run: uv lock
+      - name: Commit uv.lock if it changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add uv.lock
+          git diff --cached --quiet || (git commit -m "Add/refresh uv.lock" && git push)
